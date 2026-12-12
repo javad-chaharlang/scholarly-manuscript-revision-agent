@@ -13,11 +13,15 @@ from scholarly_revision.models.agent_run import AgentAuthorDecision, AgentRun, A
 from scholarly_revision.models.agent_task import (
     AgentTask, AgentTaskPriority, AgentTaskStatus, AgentTaskType, TransmissionDecision,
 )
-from scholarly_revision.services.agent_context_service import AgentContextService
+from scholarly_revision.services.agent_context_service import AgentContextService, validate_memory_context
 from scholarly_revision.services.agent_run_registry import AgentRunRegistry
+from scholarly_revision.services.agent_output_integrity import validated_output_snapshot
+from scholarly_revision.services.agent_dependencies import dependency_graph, validate_prerequisite_snapshot
 from scholarly_revision.services.project_state_service import ProjectStateService
+from scholarly_revision.skill_registration import SKILL_ID, manuscript_skill_registry
+from scholarly_revision.domain_registration import validate_domain_snapshot
 from scholarly_revision.tools.prompt_package_builder import (
-    PROMPT_VERSION, build_prompt_package, output_schema_for,
+    AgentPromptPackage, PROMPT_VERSION, build_prompt_package, output_schema_for,
 )
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +66,7 @@ _DEFAULT_CONTEXT = {
     AgentTaskType.GAP_ANALYSIS: ContextPolicy.SECTION_CONTEXT,
     AgentTaskType.REVISION_PLAN_DRAFT: ContextPolicy.EXTENDED_SECTION_CONTEXT,
     AgentTaskType.REVISION_TEXT_DRAFT: ContextPolicy.SECTION_CONTEXT,
+    AgentTaskType.PREAPPLICATION_RESPONSE_DRAFT: ContextPolicy.RESPONSE_CONTEXT,
     AgentTaskType.REFERENCE_NEED_ANALYSIS: ContextPolicy.REFERENCE_CONTEXT,
     AgentTaskType.SEMANTIC_QA_REVIEW: ContextPolicy.RESULTS_CONTEXT,
     AgentTaskType.RESPONSE_LETTER_DRAFT: ContextPolicy.RESPONSE_CONTEXT,
@@ -90,11 +95,13 @@ class AgentTaskService:
         context_policy: ContextPolicy | str | None = None,
         priority: AgentTaskPriority | str = AgentTaskPriority.NORMAL,
         retry_of_task_id: str | None = None, retry_instruction: str | None = None,
+        prerequisite_task_ids: list[str] | None = None,
     ) -> AgentTask:
         settings = self.settings
         if not settings.allow_semantic_tasks:
             raise PermissionError('semantic tasks are disabled in Agent Settings')
         kind = AgentTaskType(task_type)
+        manuscript_skill_registry().require_semantic_task(SKILL_ID, kind.value)
         comments = list(related_comment_ids or [])
         actions = list(related_action_ids or [])
         elements = list(source_element_ids or [])
@@ -113,8 +120,10 @@ class AgentTaskService:
             status=AgentTaskStatus.CREATED, priority=AgentTaskPriority(priority),
             approval_required=True, created_by=created_by, created_at=now, updated_at=now,
             purpose=purpose, retry_of_task_id=retry_of_task_id,
-            retry_instruction=retry_instruction,
+            retry_instruction=retry_instruction, prerequisite_task_ids=list(prerequisite_task_ids or []),
         )
+        if task.prerequisite_task_ids:
+            dependency_graph(self.registry, task)
         duplicate = self.registry.find_duplicate(task)
         if duplicate is not None and retry_of_task_id is None:
             raise ValueError(f'duplicate semantic task already exists: {duplicate.task_id}')
@@ -125,6 +134,8 @@ class AgentTaskService:
     def prepare_context(
         self, task_id: str, *, custom_payload: dict[str, Any] | None = None,
         custom_context_approved: bool = False,
+        domain_pack_id: str | None = None,
+        memory_revisions: dict[str, int] | None = None,
     ) -> AgentContextManifest:
         task = self.registry.load_task(task_id)
         if task.status not in {
@@ -135,6 +146,8 @@ class AgentTaskService:
         context = self.contexts.prepare(
             task, custom_payload=custom_payload,
             custom_context_author_approved=custom_context_approved,
+            domain_pack_id=domain_pack_id,
+            memory_revisions=memory_revisions,
         )
         path = self.registry.save_context(context)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -155,6 +168,7 @@ class AgentTaskService:
 
     def transmission_decision(
         self, task_id: str, decision: TransmissionDecision | str, *, actor: str,
+        expected_context_sha256: str | None = None,
     ) -> AgentTask:
         actor = actor.strip()
         if not actor:
@@ -165,7 +179,7 @@ class AgentTaskService:
             raise ValueError('transmission decision is available only after context review')
         now = datetime.now(UTC)
         if choice is TransmissionDecision.APPROVE_TRANSMISSION:
-            self.registry.load_context(task_id)
+            self._checked_context(task, expected_context_sha256=expected_context_sha256)
             updates = {
                 'status': AgentTaskStatus.CONTEXT_READY, 'updated_at': now,
                 'transmission_decision': choice, 'transmission_approved_by': actor,
@@ -190,16 +204,40 @@ class AgentTaskService:
         )
         return updated
 
+    def _checked_context(self, task: AgentTask, *, expected_context_sha256: str | None = None) -> AgentContextManifest:
+        context, digest = self.registry.load_context_snapshot(task.task_id)
+        if (context.task_id != task.task_id or context.project_id != task.project_id
+                or context.context_policy.value != task.context_policy):
+            raise ValueError('context identity or policy changed')
+        if not task.context_manifest_sha256 or digest != task.context_manifest_sha256:
+            raise ValueError('prepared context changed; prepare and review it again')
+        if expected_context_sha256 is not None and digest != expected_context_sha256:
+            raise ValueError('reviewed context changed; review it again')
+        validate_domain_snapshot(context.transmitted_payload)
+        validate_memory_context(self.root, context.transmitted_payload)
+        validate_prerequisite_snapshot(self.registry, task, context.prerequisite_runs)
+        return context
+
     def queue(self, task_id: str, *, actor: str) -> AgentRun:
         task = self.registry.load_task(task_id)
         if task.status is not AgentTaskStatus.CONTEXT_READY:
             raise PermissionError('Run with Codex requires explicit transmission approval')
         if task.transmission_decision is not TransmissionDecision.APPROVE_TRANSMISSION:
             raise PermissionError('APPROVE_TRANSMISSION was not recorded')
-        context = self.registry.load_context(task_id)
-        if not task.context_manifest_sha256:
-            raise ValueError('approved context manifest hash is missing')
+        manuscript_skill_registry().require_semantic_task(SKILL_ID, task.task_type.value)
+        context = self._checked_context(task)
         prompt = build_prompt_package(task, context)
+        pending = [run for run in self.registry.runs()
+                   if run.task_id == task.task_id and run.status is AgentRunStatus.QUEUED]
+        if pending:
+            if (len(pending) != 1 or actor != task.transmission_approved_by
+                    or task.active_run_id is not None):
+                raise ValueError('interrupted queue requires the original exact approval and author')
+            with self.registry.lock('project-active-run'):
+                recovered = self._recover_queue_pointer(
+                    task, pending[0], context, prompt, actor=actor,
+                )
+            return recovered
         now = datetime.now(UTC)
         run = AgentRun(
             run_id=_identifier('RUN'), task_id=task.task_id, project_id=task.project_id,
@@ -224,8 +262,71 @@ class AgentTaskService:
                 backup / 'approved-context.json',
             )
             shutil.copy2(self.registry.run_dir(run.run_id) / 'prompt.txt', backup / 'prompt.txt')
-        self.registry.save_task(queued_task)
+        self.registry.save_task_if_unchanged(task, queued_task)
         self._event('AGENT_RUN_QUEUED', 'queue_agent_run', actor, queued_task, {
+            'run_id': run.run_id, 'prompt_version': prompt.version,
+        })
+        return run
+
+    def _recover_queue_pointer(
+        self, task: AgentTask, run: AgentRun, context: AgentContextManifest,
+        prompt: AgentPromptPackage, *, actor: str,
+    ) -> AgentRun:
+        error = 'interrupted queue does not match the approved run; manual review required'
+        expected_run = AgentRun(
+            run_id=run.run_id, task_id=task.task_id, project_id=task.project_id,
+            status=AgentRunStatus.QUEUED, progress_percent=0, created_at=run.created_at,
+            updated_at=run.created_at, prompt_version=prompt.version,
+            prompt_sha256=prompt.sha256, context_manifest_sha256=task.context_manifest_sha256,
+            output_schema_name=task.requested_output_schema, structured_mode='AUTO',
+        )
+        if run != expected_run or self.registry.load_run(run.run_id) != run:
+            raise ValueError(error)
+        directory = self.registry.run_dir(run.run_id)
+        names = {'task.json', 'context_manifest.json', 'prompt.txt', 'prompt_hash.txt',
+                 'output_schema.json', 'author_decision.json', 'run_manifest.json'}
+        if directory.is_symlink() or {p.name for p in directory.iterdir()} != names:
+            raise ValueError(error)
+
+        def recorded(path: Path) -> bytes:
+            if any(parent.is_symlink() for parent in (path, *path.parents) if parent != self.root
+                   and parent.is_relative_to(self.root)) or not path.is_file():
+                raise ValueError(error)
+            return path.read_bytes()
+
+        queued_task = task.model_copy(update={
+            'status': AgentTaskStatus.QUEUED, 'updated_at': run.created_at,
+            'active_run_id': run.run_id, 'last_error_code': None, 'last_error_message': None,
+        })
+        source_context = self.registry.tasks_dir / f'{task.task_id}.context.json'
+        if (
+            AgentTask.model_validate_json(recorded(directory / 'task.json')) != queued_task
+            or AgentContextManifest.model_validate_json(recorded(directory / 'context_manifest.json')) != context
+            or recorded(directory / 'prompt.txt') != prompt.text.encode('utf-8')
+            or recorded(directory / 'prompt_hash.txt') != (prompt.sha256 + '\n').encode('utf-8')
+            or json.loads(recorded(directory / 'output_schema.json')) != prompt.output_schema
+            or json.loads(recorded(directory / 'author_decision.json')) != {
+                'decision': None, 'decision_maker': None,
+                'decision_timestamp': None, 'approval_inferred': False,
+            }
+        ):
+            raise ValueError(error)
+        # There is no policy snapshot proving this interrupted run was
+        # originally queued with Pilot Mode off. Never infer that backup
+        # was optional from current settings.
+        backup = self.root / 'backups' / 'agent_tasks' / run.run_id
+        if any(
+            recorded(backup / name) != recorded(source)
+            for name, source in (
+                ('task-before-queue.json', self.registry.task_path(task.task_id)),
+                ('approved-context.json', source_context),
+                ('prompt.txt', directory / 'prompt.txt'),
+            )
+        ):
+            raise ValueError(error)
+        self._checked_context(task)
+        self.registry.save_task_if_unchanged(task, queued_task)
+        self._event('AGENT_RUN_QUEUED', 'recover_agent_queue', actor, queued_task, {
             'run_id': run.run_id, 'prompt_version': prompt.version,
         })
         return run
@@ -293,10 +394,12 @@ class AgentTaskService:
             source_element_ids=original.source_element_ids,
             context_policy=original.context_policy, priority=original.priority,
             retry_of_task_id=original.task_id, retry_instruction=instruction.strip(),
+            prerequisite_task_ids=original.prerequisite_task_ids,
         )
 
     def decide_output(
         self, task_id: str, decision: AgentAuthorDecision | str, *, actor: str,
+        expected_output_fingerprint: str | None = None,
     ) -> AgentRun:
         actor = actor.strip()
         if not actor:
@@ -308,6 +411,13 @@ class AgentTaskService:
         if not run.validation_passed:
             raise ValueError('invalid output cannot be approved for import')
         choice = AgentAuthorDecision(decision)
+        fingerprint = None
+        if choice is AgentAuthorDecision.APPROVE_IMPORT:
+            if run.status is not AgentRunStatus.AUTHOR_REVIEW:
+                raise ValueError('run is not ready for author review')
+            fingerprint = validated_output_snapshot(self.registry, task, run).fingerprint
+            if expected_output_fingerprint is not None and fingerprint != expected_output_fingerprint:
+                raise ValueError('reviewed output fingerprint changed; review again')
         now = datetime.now(UTC)
         run_status = (
             AgentRunStatus.APPROVED
@@ -320,6 +430,7 @@ class AgentTaskService:
         updated_run = run.model_copy(update={
             'status': run_status, 'updated_at': now, 'author_decision': choice,
             'author_decision_by': actor, 'author_decision_at': now,
+            'approved_output_fingerprint': fingerprint,
         })
         updated_task = task.model_copy(update={'status': task_status, 'updated_at': now})
         self.registry.save_run(updated_run)
@@ -327,6 +438,7 @@ class AgentTaskService:
         self.registry.write_run_json(run.run_id, 'author_decision.json', {
             'decision': choice.value, 'decision_maker': actor,
             'decision_timestamp': now.isoformat(), 'approval_inferred': False,
+            'output_fingerprint': fingerprint,
         })
         self._event('AGENT_OUTPUT_DECISION', choice.value.lower(), actor, updated_task, {
             'run_id': run.run_id, 'decision': choice.value,
@@ -338,11 +450,20 @@ class AgentTaskService:
         if not actor:
             raise ValueError('a named author is required to import agent output')
         task = self.registry.load_task(task_id)
+        with self.registry.lock(f'import-finalize-{task.task_id}'):
+            return self._finalize_import(task.task_id, actor=actor)
+
+    def _finalize_import(self, task_id: str, *, actor: str) -> AgentRun:
+        task = self.registry.load_task(task_id)
         if task.status is not AgentTaskStatus.APPROVED or not task.active_run_id:
             raise PermissionError('import requires explicit APPROVE_IMPORT')
         run = self.registry.load_run(task.active_run_id)
         if run.author_decision is not AgentAuthorDecision.APPROVE_IMPORT:
             raise PermissionError('author import approval is missing')
+        # Handlers may legitimately update context source registries during import.
+        # Currency is checked before handler invocation, not after its writes.
+        validated_output_snapshot(self.registry, task, run, require_approval=True,
+                                  require_current_context=False)
         now = datetime.now(UTC)
         updated_run = run.model_copy(update={'status': AgentRunStatus.IMPORTED, 'updated_at': now})
         updated_task = task.model_copy(update={'status': AgentTaskStatus.IMPORTED, 'updated_at': now})

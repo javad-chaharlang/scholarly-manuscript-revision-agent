@@ -4,8 +4,10 @@ from pathlib import Path
 
 import streamlit as st
 
+from scholarly_revision.tools.release_package_builder import read_verified_release_files
+from scholarly_revision.ui.i18n import t
 from scholarly_revision.services.gap_analysis_service import read_json
-from scholarly_revision.ui.components import download_path, page_title, project_status_banner
+from scholarly_revision.ui.components import page_title, project_status_banner
 from scholarly_revision.ui.state import redact_exception
 
 
@@ -49,9 +51,14 @@ def render(orchestrator, project_root, actor) -> None:
         packages = sorted((root / 'Submission_Package').glob('release_v*'))
         for package in packages:
             st.subheader(package.name)
-            for file in sorted(package.rglob('*')):
-                if file.is_file():
-                    download_path(
-                        file, label=f'Download {file.name}',
-                        key=f'download_release_{package.name}_{file.name}',
-                    )
+            try:
+                files = read_verified_release_files(package)
+            except (OSError, ValueError):
+                st.error(t('release_download_blocked', st.session_state))
+                continue
+            for name, payload in sorted(files.items()):
+                st.download_button(
+                    f'Download {name}', payload, file_name=name,
+                    mime='application/octet-stream',
+                    key=f'download_release_{package.name}_{name}',
+                )

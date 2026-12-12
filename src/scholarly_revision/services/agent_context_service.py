@@ -10,7 +10,11 @@ from scholarly_revision.models.agent_context import (
     AgentContextManifest, ContextManuscriptSection, ContextPolicy,
     ContextReviewerComment,
 )
-from scholarly_revision.models.agent_task import AgentTask
+from scholarly_revision.models.agent_task import AgentTask, AgentTaskType
+from scholarly_revision.domain_registration import DOMAIN_KEY, domain_snapshot
+from scholarly_revision.services.agent_dependencies import prerequisite_runs
+from scholarly_revision.services.agent_run_registry import AgentRunRegistry
+from scholarly_revision.services.project_memory_service import MEMORY_CONTEXT_KEY, ProjectMemoryStore
 from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.gap_analysis_service import read_json
 from scholarly_revision.services.project_workspace import sha256_file
@@ -45,6 +49,35 @@ def redact_sensitive(value: Any) -> tuple[Any, list[str]]:
                 redactions.append(f'{label} redacted')
         return item
     return visit(value), list(dict.fromkeys(redactions))
+
+def memory_context_snapshot(root: Path, revisions: dict[str, int]) -> tuple[dict, list[str]]:
+    rows = ProjectMemoryStore(root).selected_records(revisions)
+    records, redactions = [], []
+    for row in rows:
+        cleaned, removed = redact_sensitive({'title': row['title'], 'body': row['body']})
+        records.append({'memory_id': row['memory_id'], 'version': row['version'],
+                        'kind': row['kind'], **cleaned})
+        redactions.extend(removed)
+    return {'scope': 'PROJECT', 'scientific_evidence': False, 'records': records}, redactions
+
+
+def validate_memory_context(root: Path, payload: dict) -> None:
+    if MEMORY_CONTEXT_KEY not in payload:
+        return
+    snapshot = payload[MEMORY_CONTEXT_KEY]
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get('records'), list):
+        raise ValueError('invalid project memory snapshot')
+    rows = snapshot['records']
+    if not rows or any(not isinstance(row, dict) or not isinstance(row.get('memory_id'), str)
+                       or type(row.get('version')) is not int for row in rows):
+        raise ValueError('invalid project memory revisions')
+    revisions = {row['memory_id']: row['version'] for row in rows}
+    if len(revisions) != len(rows):
+        raise ValueError('duplicate project memory IDs')
+    current, _ = memory_context_snapshot(root, revisions)
+    if current != snapshot:
+        raise ValueError('selected project memory changed; prepare and approve a new context')
+
 
 def _json_or(path: Path, default: Any) -> Any:
     return read_json(path) if path.is_file() else default
@@ -81,7 +114,17 @@ class AgentContextService:
     def prepare(
         self, task: AgentTask, *, custom_payload: dict[str, Any] | None = None,
         custom_context_author_approved: bool = False,
+        domain_pack_id: str | None = None,
+        memory_revisions: dict[str, int] | None = None,
     ) -> AgentContextManifest:
+        dependencies = prerequisite_runs(AgentRunRegistry(self.root), task) if task.prerequisite_task_ids else {}
+        guidance = domain_snapshot(domain_pack_id) if domain_pack_id is not None else None
+        if custom_payload is not None and DOMAIN_KEY in custom_payload:
+            raise ValueError('reserved domain guidance key; select a registered domain pack instead')
+        if custom_payload is not None and MEMORY_CONTEXT_KEY in custom_payload:
+            raise ValueError('reserved project memory key; select local memory revisions instead')
+        memory, memory_redactions = (memory_context_snapshot(self.root, memory_revisions)
+                                     if memory_revisions else (None, []))
         policy = ContextPolicy(task.context_policy)
         if policy is ContextPolicy.CUSTOM_AUTHOR_APPROVED_CONTEXT and (
             not custom_context_author_approved or custom_payload is None
@@ -176,12 +219,20 @@ class AgentContextService:
             plan = _json_or(self.root / 'working' / 'revision_plan.json', {'actions': []})
             changes = _json_or(self.root / 'audit' / 'change_log.json', {'changes': []})
             action_ids = set(task.related_action_ids)
-            response_input = _json_or(
-                self.root / 'working' / 'response_drafting_package.json',
-                {'entries': []},
-            )
+            if task.task_type is AgentTaskType.PREAPPLICATION_RESPONSE_DRAFT:
+                preapplication_path = self.root / 'working' / 'comment_approval_working.json'
+                if not preapplication_path.is_file():
+                    preapplication_path = self.root / 'working' / 'comment_approval_template.json'
+                response_input = _json_or(preapplication_path, {'records': []})
+                response_values = response_input.get('records', [])
+            else:
+                response_input = _json_or(
+                    self.root / 'working' / 'response_drafting_package.json',
+                    {'entries': []},
+                )
+                response_values = response_input.get('entries', [])
             response_entries = [
-                item for item in response_input.get('entries', [])
+                item for item in response_values
                 if isinstance(item, dict)
                 and item.get('comment_id') in task.related_comment_ids
             ]
@@ -234,6 +285,11 @@ class AgentContextService:
         redacted, redactions = redact_sensitive(payload)
         if not isinstance(redacted, dict):
             raise ValueError('context payload must be a JSON object')
+        if guidance is not None:
+            redacted[DOMAIN_KEY] = guidance
+        if memory is not None:
+            redacted[MEMORY_CONTEXT_KEY] = memory
+            redactions = list(dict.fromkeys([*redactions, *memory_redactions]))
         serialized = json.dumps(
             redacted, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
         )
@@ -261,6 +317,7 @@ class AgentContextService:
             'API credentials and authentication tokens',
             'Original experimental datasets',
             'Unapproved confidential attachments',
+            'Unselected project memory and all other project memory stores',
         ]
         return AgentContextManifest(
             context_id=f'CTX-{uuid4().hex[:12].upper()}',
@@ -276,6 +333,6 @@ class AgentContextService:
             references_included=references,
             exclusions=exclusions, redactions=redactions,
             total_character_count=len(serialized),
-            input_file_hashes=hashes, transmitted_payload=redacted,
+            input_file_hashes=hashes, prerequisite_runs=dependencies, transmitted_payload=redacted,
             custom_context_author_approved=custom_context_author_approved,
         )

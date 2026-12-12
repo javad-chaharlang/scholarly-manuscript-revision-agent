@@ -23,7 +23,7 @@ DOI-like strings are checked structurally only and are never described as valid.
       --clean-manuscript <clean.docx> \
       --results-registry <results.json> \
       --reference-registry <references.json> \
-      --config templates/scientific_qa_config.yaml \
+      --config src/scholarly_revision/scientific_qa_config.yaml \
       --fail-on-blockers
 
 Technical failures return exit code 1. With --fail-on-blockers, a successful
@@ -51,3 +51,9 @@ Resolution verification rejects undocumented resolved items and unjustified
 readiness. READY cannot be reported while unresolved blockers or critical
 evidence-integrity issues remain. These checks do not replace rendered
 page-by-page visual inspection or the final human release approval.
+
+The Studio uses the bundled default QA policy in both source and installed
+packages. CI builds a non-editable wheel and verifies anonymous synthetic
+intake and QA from outside the checkout, including that a configured
+terminology rule fires. This does not certify all Studio/agent operations
+from a standalone wheel or replace end-to-end human review.

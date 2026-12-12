@@ -52,6 +52,7 @@ class AgentContextManifest(BaseModel):
     redactions: list[str] = Field(default_factory=list)
     total_character_count: int = Field(ge=0)
     input_file_hashes: dict[str, str] = Field(default_factory=dict)
+    prerequisite_runs: dict[str, str] = Field(default_factory=dict)
     transmitted_payload: dict[str, object]
     custom_context_author_approved: bool = False
 

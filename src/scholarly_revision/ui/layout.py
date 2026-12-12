@@ -32,7 +32,7 @@ def state_progress(state: ProjectState, blocked_from: ProjectState | None = None
     states = [item[2] for item in WORKFLOW_STEPS]
     if effective is ProjectState.NEW: return 0
     if effective is ProjectState.RELEASED: return 100
-    return round(states.index(effective) / (len(states) - 1) * 100) if effective in states else 0
+    return round(states.index(effective) / len(states) * 100) if effective in states else 0
 
 def workflow_step_states(
     record: Any | None, *, warning_steps: set[ProjectState] | None = None,

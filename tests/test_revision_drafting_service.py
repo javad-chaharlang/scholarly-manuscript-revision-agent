@@ -52,3 +52,27 @@ def test_import_rejects_unknown_action_comment_and_stale_hash(tmp_path: Path) ->
     write_json(bad, payload)
     with pytest.raises(ValueError, match='original-text hash'):
         import_completed_revision_drafts(root, bad)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('operation', 'INSERT_AFTER'),
+    ('highlight', 'VIOLET'),
+    ('target_section', 'Different synthetic section'),
+    ('approval_state', 'APPROVED'),
+    ('application_status', 'APPLIED_AND_VERIFIED'),
+    ('manual_handling_required', True),
+])
+def test_import_rejects_changes_to_governed_draft_fields(tmp_path: Path, field, value):
+    root = make_phase5_project(tmp_path, action_count=1)
+    prepare_revision_drafts(root)
+    payload = read_json(root / 'working' / 'revision_draft_template.json')
+    draft = payload['drafts'][0]['draft']
+    draft.update(proposed_text='Anonymous completed text.', draft_status='DRAFTED')
+    draft[field] = value
+    if field == 'manual_handling_required':
+        draft['manual_handling_reasons'] = ['Synthetic reason']
+    bad = root / 'working' / 'bad.json'
+    write_json(bad, payload)
+    with pytest.raises(ValueError, match='changed prepared field|unauthorized approval'):
+        import_completed_revision_drafts(root, bad)
+    assert not (root / 'working' / 'revision_drafts.json').exists()

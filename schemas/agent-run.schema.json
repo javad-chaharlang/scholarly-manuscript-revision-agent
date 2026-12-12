@@ -30,6 +30,19 @@
   },
   "additionalProperties": false,
   "properties": {
+    "approved_output_fingerprint": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approved Output Fingerprint"
+    },
     "artifact_paths": {
       "additionalProperties": {
         "type": "string"
@@ -259,6 +272,19 @@
       "title": "Updated At",
       "type": "string"
     },
+    "validated_output_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Validated Output Sha256"
+    },
     "validation_error_codes": {
       "items": {
         "type": "string"
@@ -277,6 +303,19 @@
       ],
       "default": null,
       "title": "Validation Passed"
+    },
+    "validation_report_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Validation Report Sha256"
     },
     "worker_pid": {
       "anyOf": [

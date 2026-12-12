@@ -180,7 +180,7 @@ class RealProjectChecklistService:
                           'Input hashes, both derived manuscripts, and verification report are required.'),
             ChecklistItem('SCIENTIFIC QA', 'deterministic_auditors_clear',
                           'Deterministic QA executed with explicit blockers', qa_ok,
-                          f'QA blocker count: {qa.get('blocker_count', 'not run')}.'),
+                          f"QA blocker count: {qa.get('blocker_count', 'not run')}."),
             ChecklistItem('RESPONSE', 'verified_complete_response',
                           'Every comment represented and every claimed change verified',
                           response_ok,

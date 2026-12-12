@@ -17,6 +17,14 @@ from scholarly_revision.services.change_log_service import (
     validate_change_log_completeness,
     write_change_logs,
 )
+from scholarly_revision.services.comment_approval_service import (
+    APPROVAL_PACKET,
+    changed_approved_draft_ids,
+    eligible_draft_ids,
+    validate_comment_approval_bundle,
+    validate_comment_inventory,
+    validate_approved_support,
+)
 from scholarly_revision.services.document_version_service import (
     allocate_document_versions,
     finalize_document_versions,
@@ -29,6 +37,7 @@ from scholarly_revision.services.revision_drafting_service import (
 from scholarly_revision.tools.docx_clean_copy import (
     create_clean_copy,
     validate_text_equivalence,
+    validate_package_equivalence,
 )
 from scholarly_revision.tools.docx_highlight_manager import audit_revision_highlights
 from scholarly_revision.tools.docx_revision_applier import apply_docx_revisions
@@ -112,15 +121,38 @@ def apply_approved_revision_texts(
     if source_before != expected_hash:
         raise ValueError('source manuscript SHA-256 does not match the drafting package')
 
+    comment_approval_path = root / 'working' / APPROVAL_PACKET
+    if not comment_approval_path.is_file():
+        raise PermissionError(
+            'pre-application comment approval is required before manuscript mutation'
+        )
+    comment_bundle = validate_comment_approval_bundle(
+        read_json(comment_approval_path)
+    )
+    validate_comment_inventory(comment_bundle, comments)
+    changed_after_approval = changed_approved_draft_ids(comment_bundle, drafts)
+    if changed_after_approval:
+        raise ValueError(
+            'approved draft changed after researcher approval: '
+            + ', '.join(sorted(changed_after_approval))
+        )
+    validate_approved_support(root, comment_bundle, drafts)
+    comment_eligible_ids = eligible_draft_ids(comment_bundle, drafts)
+    if comment_bundle.source_document_hash != expected_hash:
+        raise ValueError('comment approval packet targets a different source document')
+
     approved = [
         draft for draft in drafts
         if draft.draft_status.value == 'APPROVED'
         and draft.approval_state.value == 'APPROVED'
         and not draft.manual_handling_required
+        and draft.draft_id in comment_eligible_ids
     ]
     blocked = len(drafts) - len(approved)
     if not approved:
-        raise ValueError('no explicitly exact-text-approved drafts are eligible for application')
+        raise ValueError(
+            'no drafts have both exact-text and all linked comment-package approvals'
+        )
     if len({draft.source_document_hash for draft in approved}) != 1:
         raise ValueError('approved drafts do not share one source document hash')
 
@@ -186,6 +218,7 @@ def apply_approved_revision_texts(
         output_version=allocation.output_version,
         document_verification_status='VERIFIED',
         blocked_change_count=blocked,
+        comment_approvals=comment_bundle.records,
     )
 
     report = {
@@ -219,7 +252,11 @@ def apply_approved_revision_texts(
             'highlight_audit': clean_audit,
         },
         'text_equivalent': True,
+        'package_equivalent': True,
         'approval_inferred': False,
+        'preapplication_comment_approval_enforced': True,
+        'comment_approval_packet': APPROVAL_PACKET,
+        'approved_comment_count': len(comment_bundle.approved_comment_ids),
         'response_letter_generated': False,
         'final_release_approved': False,
     }
@@ -265,6 +302,7 @@ def verify_revision_output_package(
     checks['highlighted_clean_text_equivalent'] = validate_text_equivalence(
         highlighted, clean
     )
+    checks['highlighted_clean_package_equivalent'] = validate_package_equivalence(highlighted, clean)
     highlighted_audit = audit_revision_highlights(highlighted)
     clean_audit = audit_revision_highlights(clean)
     checks['highlight_policy_valid'] = bool(highlighted_audit['passed'])
@@ -301,6 +339,14 @@ def verify_revision_output_package(
         and (version_dir / item['file_name']).is_file()
         and sha256_file(version_dir / item['file_name']) == item['output_hash']
         for item in output_records
+    )
+    aliases = {'highlighted': highlighted, 'clean': clean}
+    checks['downloadable_outputs_match_versions'] = (
+        {item.get('role') for item in output_records} == set(aliases)
+        and len(output_records) == 2
+        and all(not aliases[item['role']].is_symlink()
+                and sha256_file(aliases[item['role']]) == item.get('output_hash')
+                for item in output_records)
     )
     passed = all(checks.values())
     report = {

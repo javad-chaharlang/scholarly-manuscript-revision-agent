@@ -11,7 +11,11 @@ from scholarly_revision.models.response_package import (
     CommentResolution, LocationStatus, ResponsePackage, ResponseStatus,
 )
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
-from scholarly_revision.services.response_letter_service import load_response_sources
+from scholarly_revision.services.response_only_service import has_response_only_plan
+from scholarly_revision.services.response_letter_service import (
+    current_approved_response_map, load_response_sources, response_source_hashes, response_support_scope,
+)
+from scholarly_revision.services.project_workspace import sha256_file
 from scholarly_revision.tools.location_verifier import verify_locations
 from scholarly_revision.tools.response_docx_builder import response_docx_entry_records
 from scholarly_revision.tools.docx_reader import read_docx
@@ -55,6 +59,17 @@ def _load_package(root: Path, package: ResponsePackage | dict | str | Path | Non
     return ResponsePackage.model_validate(package)
 
 
+def response_report_current(root: Path, report: dict) -> bool:
+    '''A recorded pass is valid only for the exact verified inputs and artifacts.'''
+    try:
+        return bool(report.get('passed') is True
+                    and report.get('source_hashes') == response_source_hashes(root)
+                    and report.get('response_package_sha256') == sha256_file(root / 'working' / 'response_package.json')
+                    and report.get('response_letter_sha256') == sha256_file(root / 'outputs' / 'Response_to_Reviewers.docx'))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def verify_response_package(
     project_root: str | Path,
     package: ResponsePackage | dict | str | Path | None = None,
@@ -77,6 +92,15 @@ def verify_response_package(
     page_metadata_path = root / 'audit' / 'rendered_location_metadata.json'
     page_metadata = read_json(page_metadata_path) if page_metadata_path.is_file() else None
     issues: list[dict[str, Any]] = []
+    current_hashes = response_source_hashes(root)
+    stale = response.source_hashes != current_hashes
+    response_only = has_response_only_plan(root)
+    try:
+        preapproved = current_approved_response_map(root)
+        approval_error = False
+    except (ValueError, OSError):
+        preapproved = {}
+        approval_error = True
     updated_sections = []
     seen_comments: set[str] = set()
     seen_entries: set[str] = set()
@@ -96,6 +120,24 @@ def verify_response_package(
         updated_entries = []
         for entry in section.entries:
             before = len(issues)
+            if stale:
+                _issue(issues, 'STALE_RESPONSE_SOURCES', entry.comment_id,
+                       'Response source snapshot changed; rebuild and review the response package.')
+            if approval_error:
+                _issue(issues, 'STALE_APPROVAL', entry.comment_id, 'Current comment approval or linked support is invalid.')
+            if entry.comment_id in preapproved and entry.author_response != preapproved[entry.comment_id]:
+                _issue(issues, 'APPROVED_RESPONSE_CHANGED', entry.comment_id, 'Response differs from the exact researcher-approved wording.')
+            if response_only and (
+                entry.comment_id not in preapproved or not entry.author_approved
+                or entry.related_change_ids or entry.changes_made.strip() or entry.verified_locations
+                or entry.location_status is not LocationStatus.NOT_REQUIRED
+                or entry.resolution is not CommentResolution.FULLY_ADDRESSED
+                or set(entry.related_action_ids) != {
+                    a.action_id for a in actions.values() if entry.comment_id in a.comment_ids
+                }
+            ):
+                _issue(issues, 'INVALID_RESPONSE_ONLY_TRACE', entry.comment_id,
+                       'Response-only record must preserve its exact approved response and no-edit trace.')
             if entry.response_entry_id in seen_entries:
                 _issue(issues, 'DUPLICATE_RESPONSE', entry.comment_id, 'Duplicate response entry ID.')
             seen_entries.add(entry.response_entry_id)
@@ -158,6 +200,12 @@ def verify_response_package(
             linked_actions = [actions.get(item) for item in entry.related_action_ids]
             if any(item is None for item in linked_actions):
                 _issue(issues, 'UNKNOWN_ACTION', entry.comment_id, 'Response references an unknown action.')
+            if any(item is not None and entry.comment_id not in item.comment_ids for item in linked_actions):
+                _issue(issues, 'ACTION_COMMENT_MISMATCH', entry.comment_id, 'Response references another comment’s action.')
+            required_changes = {change.change_id for change in changes.values()
+                                if entry.comment_id in change.comment_ids and change.verification_status == 'VERIFIED'}
+            if required_changes - set(entry.related_change_ids):
+                _issue(issues, 'OMITTED_APPLIED_CHANGE', entry.comment_id, 'Response omits a verified change linked to this comment.')
             for change_id in entry.related_change_ids:
                 change = changes.get(change_id)
                 if change is None:
@@ -182,13 +230,14 @@ def verify_response_package(
                     _issue(issues, 'CHANGE_ABSENT', entry.comment_id, 'Applied revision text is absent from the manuscript.')
             if entry.changes_made.strip() and not entry.related_change_ids:
                 _issue(issues, 'FALSE_CHANGE_CLAIM', entry.comment_id, 'Response reports a change without ChangeLog IDs.')
+            evidence_scope, reference_scope = response_support_scope(sources, entry.comment_id)
             for evidence_id in entry.related_evidence_ids:
                 item = evidence.get(evidence_id)
-                if item is None or str(item.get('status')) != 'VERIFIED':
+                if item is None or str(item.get('status')) != 'VERIFIED' or evidence_id not in evidence_scope:
                     _issue(issues, 'MISSING_EVIDENCE', entry.comment_id, 'Response cites missing or unverified evidence.')
             for reference_id in entry.related_reference_ids:
-                if reference_id not in references:
-                    _issue(issues, 'MISSING_REFERENCE', entry.comment_id, 'Response cites a missing ReferenceRecord.')
+                if reference_id not in references or reference_id not in reference_scope:
+                    _issue(issues, 'MISSING_REFERENCE', entry.comment_id, 'Response cites a missing, unverified or unrelated ReferenceRecord.')
             location_status = entry.location_status
             if entry.verified_locations:
                 location_results = verify_locations(
@@ -235,6 +284,8 @@ def verify_response_package(
         updated_sections.append(section.model_copy(update={'entries': updated_entries}))
     for comment_id in sorted(set(comments) - seen_comments):
         _issue(issues, 'MISSING_RESPONSE', comment_id, 'Reviewer comment is missing from the response package.')
+    if response_source_hashes(root) != current_hashes:
+        _issue(issues, 'SOURCE_CHANGED_DURING_VERIFICATION', 'PROJECT', 'Response sources changed during verification.')
     passed = not issues
     package_status = ResponseStatus.VERIFIED if passed else ResponseStatus.BLOCKED
     updated_package = response.model_copy(update={
@@ -266,11 +317,14 @@ def verify_response_package(
         'issues': issues,
         'response_letter': str(Path(response_letter).name) if response_letter else None,
     }
-    report_path = write_json(root / 'audit' / 'response_verification_report.json', report)
-    write_json(
+    package_path = write_json(
         root / 'working' / 'response_package.json',
         updated_package.model_dump(mode='json'),
     )
+    report['source_hashes'] = current_hashes
+    report['response_package_sha256'] = sha256_file(package_path)
+    report['response_letter_sha256'] = sha256_file(response_letter) if response_letter is not None and Path(response_letter).is_file() else None
+    report_path = write_json(root / 'audit' / 'response_verification_report.json', report)
     return ResponseVerificationResult(
         package=updated_package,
         passed=passed,

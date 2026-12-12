@@ -76,6 +76,27 @@ desktop.ini
 # ============================================================
 docker-data/
 .local/
+.scholarly-revision-wizard/
 
 # Python packaging metadata
 *.egg-info/
+
+# Confidential local research artifacts (never commit)
+agent_runs/
+research_data/
+reviewer_comments/
+embeddings/
+vector_db/
+*.token
+*.docx
+*.xlsx
+*.pdf
+*.tex
+!tests/fixtures/synthetic_*.docx
+
+# Local research memory and explicit private exports
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+research-memory.json

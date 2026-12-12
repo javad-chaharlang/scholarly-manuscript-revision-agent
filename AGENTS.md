@@ -46,6 +46,8 @@ These instructions apply to the entire repository.
 
 Obtain explicit human approval before:
 
+- applying manuscript changes, after atomic review of each exact comment,
+  editable response, and every linked exact draft;
 - accepting or changing novelty claims;
 - accepting experimental conclusions;
 - accepting statistical interpretations;
@@ -54,6 +56,16 @@ Obtain explicit human approval before:
 
 Treat an approval as scoped to the recorded proposal. Request approval again
 when the scientific meaning, evidence, or planned response materially changes.
+Bind pre-application approval to the source, exact-comment, and complete-draft
+hashes; any changed approved draft invalidates the authorization.
+
+## HybridQDL golden reference
+
+Use HybridQDL as the process and output-quality benchmark, never as reusable
+scientific prose. For any reviewer/comment count, produce a highlighted and an
+equivalent clean manuscript, a professional response letter, a step-by-step
+Excel registry, and machine-readable audit records. Preserve researcher
+editing and approval before deterministic manuscript mutation.
 
 ## Confidentiality and source control
 
@@ -76,3 +88,7 @@ when the scientific meaning, evidence, or planned response materially changes.
   highlight, and evidence must agree in all three.
 - Block final release while any required approval, integrity check, visual
   inspection, or cross-document consistency check is unresolved.
+
+## EJRIS interface development (L1/L2)
+
+Every workflow or backend change must include a UI impact check: actual state, permissions, errors, empty/loading states, and appropriate controls. Never display fabricated metrics or show an approval as completed based on model output. Keep the existing Streamlit shell, shared design tokens, accessible native controls, and English/Persian localization; scientific content must not be translated automatically. Maintain the primary comment-centric approval workspace. Prioritize a clear action hierarchy, concise project context and progressive disclosure over decorative dashboards. Exercise relevant browser interactions, desktop and narrow viewport layouts, light/dark contrast, RTL and document traceability. Capture screenshots only from anonymous synthetic projects in CI; never publish real project screenshots. Record visual review status and remaining gaps. See docs/EJRIS_UI_DESIGN.md.

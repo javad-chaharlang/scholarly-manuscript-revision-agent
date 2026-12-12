@@ -57,3 +57,31 @@ def test_workspace_inside_repository_is_rejected(tmp_path: Path) -> None:
         create_project_workspace(
             repository / 'private', 'Project', repository_root=repository
         )
+
+
+def test_force_preserves_replaced_project_and_refuses_unrecognized_directory(tmp_path: Path) -> None:
+    root = tmp_path / 'workspaces'
+    first = create_project_workspace(root, 'Project')
+    (first.working / 'marker.txt').write_text('synthetic', encoding='utf-8')
+    create_project_workspace(root, 'Project', force=True)
+    archived = list(root.glob('.project.replaced-*'))
+    assert len(archived) == 1
+    assert (archived[0] / 'working/marker.txt').read_text(encoding='utf-8') == 'synthetic'
+    other = root / 'unrelated'
+    other.mkdir()
+    (other / 'keep.txt').write_text('keep', encoding='utf-8')
+    with pytest.raises(ValueError, match='unrecognized'):
+        create_project_workspace(root, 'Unrelated', force=True)
+    assert (other / 'keep.txt').is_file()
+
+
+def test_workspace_rejects_symlink_to_sibling(tmp_path: Path) -> None:
+    root = tmp_path / 'workspaces'
+    other = create_project_workspace(root, 'Other')
+    try:
+        (root / 'project').symlink_to(other.root, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks unavailable')
+    with pytest.raises(ValueError, match='escaped'):
+        create_project_workspace(root, 'Project', force=True)
+    assert other.root.is_dir()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -137,19 +139,30 @@ def validate_default_project_config(path: str | Path) -> ProjectManifest:
 
 
 def save_project_manifest(manifest: ProjectManifest, path: str | Path) -> None:
-    '''Serialize a validated manifest to YAML without network or logging.'''
+    '''Publish a complete YAML manifest atomically without network or logging.'''
 
     manifest_path = _yaml_path(path)
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
     payload = manifest.model_dump(mode='json', exclude_none=True)
+    temporary = None
     try:
-        with manifest_path.open('w', encoding='utf-8', newline='\n') as stream:
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        if manifest_path.is_symlink():
+            raise OSError('project manifest must not be a symbolic link')
+        with tempfile.NamedTemporaryFile(
+            mode='w', encoding='utf-8', newline='\n',
+            prefix='.manifest-', suffix='.yaml.tmp',
+            dir=manifest_path.parent, delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
             yaml.safe_dump(
-                payload,
-                stream,
-                sort_keys=False,
-                allow_unicode=True,
-                default_flow_style=False,
+                payload, stream, sort_keys=False,
+                allow_unicode=True, default_flow_style=False,
             )
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, manifest_path)
     except OSError as exc:
         raise OSError(f'unable to save project manifest: {manifest_path}') from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

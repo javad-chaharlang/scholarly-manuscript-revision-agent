@@ -58,6 +58,7 @@ def test_state_navigation_and_stepper_disable_future_pages() -> None:
     assert next(i for i in steps if i['label'] == 'Comment Review')['state'] == 'active'
     assert next(i for i in steps if i['label'] == 'Release')['enabled'] is False
     assert state_progress(ProjectState.RELEASED) == 100
+    assert state_progress(ProjectState.READY_FOR_RELEASE) < 100
 
 
 def test_all_workflow_steps_visible_and_warning_supported() -> None:
@@ -113,6 +114,7 @@ def test_design_tokens_reviewer_policy_and_localization() -> None:
     assert (COLORS.reviewer_1, COLORS.reviewer_2, COLORS.shared) == ('#FFFF00', '#00FF00', '#EE82EE')
     assert TRANSLATIONS['en']['dashboard'] == 'Dashboard'
     assert TRANSLATIONS['fa']['dashboard'] == 'داشبورد'
+    assert set(TRANSLATIONS['en']) == set(TRANSLATIONS['fa'])
     assert is_rtl({'ui_language': 'fa'}) and not is_rtl({'ui_language': 'en'})
 
 def test_telemetry_theme_and_no_external_http_calls() -> None:
@@ -176,9 +178,13 @@ def test_dashboard_apptest_with_project(tmp_path: Path) -> None:
     workspace, _, _, _ = _project(tmp_path)
     testing = pytest.importorskip('streamlit.testing.v1')
     from scripts.run_app import APP
-    app = testing.AppTest.from_file(str(APP)).run(timeout=30)
-    app.sidebar.text_input[1].set_value(str(workspace)).run(timeout=30)
+    # AppTest reconstructs the page manager between reruns. Test initial
+    # rendering here; real browser interaction is covered in browser_tests/.
+    app = testing.AppTest.from_file(str(APP))
+    app.session_state['workspace_root'] = str(workspace)
+    app.run(timeout=30)
     assert not app.exception
+    assert app.session_state['workspace_root'] == str(workspace)
     assert app.sidebar.selectbox
     assert any(
         'Anonymous synthetic manuscript' in item.value
@@ -202,9 +208,11 @@ def test_all_phase9_page_modules_import() -> None:
 def test_bilingual_switching_apptest() -> None:
     testing = pytest.importorskip('streamlit.testing.v1')
     from scripts.run_app import APP
-    app = testing.AppTest.from_file(str(APP)).run(timeout=30)
-    app.sidebar.segmented_control[0].set_value('فارسی').run(timeout=30)
+    app = testing.AppTest.from_file(str(APP))
+    app.session_state['ui_language'] = 'fa'
+    app.run(timeout=30)
     assert not app.exception
+    assert app.session_state['ui_language'] == 'fa'
     assert any('استودیوی بازنگری علمی' in item.value for item in app.markdown)
     assert any(item.label == 'ایجاد پروژه جدید' for item in app.button)
     assert any('شروع کار' in item.value for item in app.subheader)
@@ -229,31 +237,42 @@ def test_all_pages_load_for_synthetic_project(tmp_path: Path) -> None:
 
 def test_wizard_rejects_zero_byte_and_builds_resumable_project(tmp_path: Path, monkeypatch) -> None:
     from scholarly_revision.ui.pages import new_project_v9 as wizard
-    class Upload:
-        def __init__(self, name: str, payload: bytes):
-            self.name, self.payload = name, payload
-        def getvalue(self):
-            return self.payload
-    with pytest.raises(ValueError, match='empty'):
-        wizard._materialize(Upload('empty.docx', b''), tmp_path / 'stage', 'reviewer', True)
+    from scholarly_revision.services.wizard_upload_service import (
+        REVIEWER_ROLE, MANUSCRIPT_ROLE, WizardUploadError,
+        create_draft_directory, persist_upload,
+    )
+    draft_id, draft = create_draft_directory(draft_root=tmp_path / 'drafts')
+    with pytest.raises(WizardUploadError, match='empty'):
+        persist_upload(
+            payload=b'', original_name='empty.docx',
+            mime_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            role=REVIEWER_ROLE, draft_directory=draft)
     workspace = tmp_path / 'wizard-workspace'
+    reviewer_record = persist_upload(
+        payload=(FIXTURES / 'synthetic_reviewer_comments.docx').read_bytes(),
+        original_name='reviewers.docx', mime_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        role=REVIEWER_ROLE, draft_directory=draft)
+    manuscript_record = persist_upload(
+        payload=(FIXTURES / 'synthetic_manuscript.docx').read_bytes(),
+        original_name='manuscript.docx', mime_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        role=MANUSCRIPT_ROLE, draft_directory=draft)
     data = {
+        'new_project_draft_id': draft_id,
+        'new_project_draft_directory': str(draft),
         'wiz_project_name': 'Wizard synthetic', 'wiz_manuscript_id': 'WIZ-SYN',
         'wiz_title': 'Anonymous wizard manuscript', 'wiz_journal': 'Synthetic Journal',
         'wiz_round': 1, 'wiz_reviewer_count': 2, 'wiz_manuscript_language': 'English',
         'wiz_response_language': 'English', 'wiz_citation_style': 'numeric',
         'wiz_result_status': 'DRAFT',
-        'wiz_reviewer': Upload('reviewers.docx',
-            (FIXTURES / 'synthetic_reviewer_comments.docx').read_bytes()),
-        'wiz_manuscript': Upload('manuscript.docx',
-            (FIXTURES / 'synthetic_manuscript.docx').read_bytes()),
+        'new_project_reviewer_upload_record': reviewer_record,
+        'new_project_manuscript_upload_record': manuscript_record,
     }
     monkeypatch.setattr(wizard.st, 'session_state', data)
-    stage = tmp_path / 'wizard-stage'; stage.mkdir()
-    request = wizard._request(workspace, stage)
+    request = wizard._request(workspace)
     service = OrchestratorService(workspace)
     state = service.create_project(request, actor='Synthetic Author')
     assert OrchestratorService(workspace).resume(state.project_id).state is state.state
+    wizard._verify_project_input_hashes(service.registry.get(state.project_id).project_root)
 
 
 def test_project_archive_is_reversible_and_never_deletes_files(tmp_path: Path) -> None:
@@ -267,3 +286,39 @@ def test_project_archive_is_reversible_and_never_deletes_files(tmp_path: Path) -
     restored = service.registry.set_archived(entry.project_id, archived=False)
     assert restored.archived is False
     assert service.registry.list_projects()[0].project_id == entry.project_id
+
+
+def test_modern_overview_uses_local_html_and_truthful_empty_metrics():
+    from scholarly_revision.ui.pages.dashboard_v9 import _overview_metrics
+    assert callable(_overview_metrics)
+    assert 'ejris-kpi-grid' in _BASE_CSS
+    assert 'ejris-timeline' in _BASE_CSS
+    assert 'ejris-hero-art' in _BASE_CSS
+    assert 'metrics_empty' in TRANSLATIONS['en']
+    assert 'metrics_empty' in TRANSLATIONS['fa']
+
+
+def test_wizard_continue_requires_identity_and_scoped_valid_uploads(tmp_path: Path):
+    from scholarly_revision.ui.pages.new_project_v9 import _step_readiness, ROLE_RECORD_KEYS
+    from scholarly_revision.services.wizard_upload_service import (
+        create_draft_directory, persist_upload, REVIEWER_ROLE, MANUSCRIPT_ROLE)
+    state = {}
+    assert not _step_readiness(1, state)
+    state.update(wiz_project_name='Synthetic', wiz_manuscript_id='SYN',
+                 wiz_title='Anonymous', wiz_journal='Journal')
+    assert _step_readiness(1, state)
+    assert not _step_readiness(2, state)
+    state['wiz_citation_style'] = 'numeric'
+    assert _step_readiness(2, state)
+    _, draft = create_draft_directory(draft_root=tmp_path / 'drafts')
+    for role, filename in [(REVIEWER_ROLE, 'synthetic_reviewer_comments.docx'),
+                           (MANUSCRIPT_ROLE, 'synthetic_manuscript.docx')]:
+        state[ROLE_RECORD_KEYS[role]] = persist_upload(
+            payload=(FIXTURES / filename).read_bytes(), original_name=filename,
+            mime_type=None, role=role, draft_directory=draft)
+    assert not _step_readiness(3, state)
+    state['new_project_draft_directory'] = str(draft)
+    assert _step_readiness(3, state)
+    assert _step_readiness(4, state)
+    Path(state[ROLE_RECORD_KEYS[MANUSCRIPT_ROLE]]['temporary_path']).unlink()
+    assert not _step_readiness(3, state)

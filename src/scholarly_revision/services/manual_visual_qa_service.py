@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +28,52 @@ def _artifact_paths(root: Path) -> dict[str, Path]:
         name: root / 'outputs' / name
         for name in MANUAL_VISUAL_QA_ARTIFACTS
     }
+
+
+def stale_approved_visual_review(root: Path) -> tuple[bytes, tuple[str, ...]] | None:
+    """Find a complete previously approved review whose exact outputs have drifted."""
+    audit = root / 'audit'
+    outputs = root / 'outputs'
+    receipt = audit / 'manual_visual_qa_decisions.json'
+    if audit.is_symlink() or outputs.is_symlink() or receipt.is_symlink():
+        return None
+    try:
+        prior = receipt.read_bytes()
+        record = ManualVisualQARecord.model_validate_json(prior)
+        if not record.all_approved:
+            return None
+        artifacts = _artifact_paths(root)
+        if any(path.is_symlink() or not path.is_file() for path in artifacts.values()):
+            return None
+        changed = tuple(
+            decision.artifact_name for decision in record.decisions
+            if sha256_file(artifacts[decision.artifact_name]) != decision.artifact_sha256
+        )
+    except (OSError, ValueError):
+        return None
+    return (prior, changed) if changed else None
+
+
+def preserve_visual_review_receipt(root: Path, receipt: bytes) -> str:
+    """Save exact previous receipt bytes without replacing existing history."""
+    audit = root / 'audit'
+    history = audit / 'manual_visual_qa_history'
+    digest = sha256(receipt).hexdigest()
+    archive = history / f'{digest}.json'
+    if audit.is_symlink() or history.is_symlink() or archive.is_symlink():
+        raise ValueError('visual review history must not use symbolic links')
+    history.mkdir(exist_ok=True)
+    try:
+        fd = os.open(archive, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        if archive.is_symlink() or archive.read_bytes() != receipt:
+            raise ValueError('existing visual review history is not the exact receipt')
+    else:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(receipt)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return digest
 
 
 def prepare_manual_visual_qa_template(project_root: str | Path) -> Path:

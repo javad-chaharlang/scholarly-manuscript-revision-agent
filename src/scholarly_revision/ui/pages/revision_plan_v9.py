@@ -1,6 +1,8 @@
 from __future__ import annotations
 from pathlib import Path
 import streamlit as st
+from scholarly_revision.services.response_only_service import has_response_only_plan
+from scholarly_revision.ui.pages.response_only_v9 import render_response_only_plan
 from scholarly_revision.models.agent_context import ContextPolicy
 from scholarly_revision.models.agent_task import AgentTaskType
 from scholarly_revision.ui.agent_controls import render_agent_task_launcher
@@ -13,6 +15,9 @@ def render(orchestrator, project_root, actor) -> None:
                 icon=':material/task_alt:')
     state_banner(orchestrator, project_root); root = Path(project_root)
     plan = load_json(root / 'working' / 'revision_plan.json', {'actions': []})
+    if has_response_only_plan(root):
+        render_response_only_plan(orchestrator, root, actor, plan)
+        return
     actions = plan.get('actions', [])
     if not actions: empty_state('No revision plan', 'Import a completed gap analysis first.'); return
     st.badge(str(plan.get('approval_gate_status', 'NOT_READY')).replace('_', ' ').title(), color='orange')

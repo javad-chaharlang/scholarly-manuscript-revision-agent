@@ -36,17 +36,37 @@ class ProjectRegistry:
         self.registry_directory = self.workspace_root / '.scholarly_revision'
         self.path = self.registry_directory / 'registry.json'
 
+    def _validate_registry_location(self) -> None:
+        if self.registry_directory.is_symlink() or self.path.is_symlink():
+            raise ValueError('registry must not use a symbolic link')
+        if self.registry_directory.resolve().parent != self.workspace_root:
+            raise ValueError('registry escaped its workspace')
+
+    def _validate_project_root(self, value: str | Path) -> Path:
+        raw = Path(value).expanduser()
+        root = raw.resolve()
+        if (raw.is_symlink() or root == self.workspace_root
+                or not _inside(root, self.workspace_root)
+                or _inside(root, _repository_root())):
+            raise ValueError('project root must be inside the selected workspace root and outside Git')
+        return root
+
     def _load_file(self) -> ProjectRegistryFile:
+        self._validate_registry_location()
         if not self.path.is_file():
             return ProjectRegistryFile()
         try:
             payload = json.loads(self.path.read_text(encoding='utf-8'))
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f'invalid local project registry: {self.path}') from exc
-        return ProjectRegistryFile.model_validate(payload)
+        registry = ProjectRegistryFile.model_validate(payload)
+        for entry in registry.projects:
+            self._validate_project_root(entry.project_root)
+        return registry
 
     def _save_file(self, registry: ProjectRegistryFile) -> None:
-        self.registry_directory.mkdir(parents=True, exist_ok=True)
+        self._validate_registry_location()
+        self.registry_directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd, temporary = tempfile.mkstemp(
             prefix='registry-', suffix='.json.tmp', dir=self.registry_directory
         )
@@ -82,9 +102,7 @@ class ProjectRegistry:
         self, project_root: str | Path, state: ProjectState,
         *, project_id: str | None = None,
     ) -> ProjectRegistryEntry:
-        root = Path(project_root).expanduser().resolve()
-        if not _inside(root, self.workspace_root):
-            raise ValueError('project root must be inside the selected workspace root')
+        root = self._validate_project_root(project_root)
         manifest = load_project_manifest(root / 'config' / 'project_manifest.yaml')
         now = datetime.now(UTC)
         identifier = project_id or root.name

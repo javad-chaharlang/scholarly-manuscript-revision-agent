@@ -117,8 +117,14 @@ and the read-only audit timeline.
 10. **Scientific QA** runs local audits and imports explicit QA decisions.
 11. **Response Letter** prepares/imports response records and verifies the
     generated DOCX against the source of truth.
-12. **Visual QA** requires a manual decision and all inspection fields for
-    every mandatory artifact. No visual approval is inferred.
+12. **Visual QA** lists all five required artifacts with their local downloads
+    and exact SHA-256 values. Open and compare the highlighted and clean
+    manuscripts first, then check the response letter, revision workbook,
+    and scientific QA report. Record a decision for each artifact and
+    explicitly confirm inspection before submitting. Set **Decision maker**
+    in the sidebar for the project audit and confirm the **Visual reviewer**
+    in the form. If any displayed artifact changes, the form starts a fresh
+    unsigned review. No visual approval is inferred.
 13. **Final Release** shows every mandatory check and requires the exact
     confirmation RELEASE <project-id> before creating an immutable package.
 14. **Agent Tasks** creates persistent semantic tasks, shows exact context,
@@ -164,3 +170,54 @@ is missing or failed.
 If an artifact changes after visual approval, its hash no longer matches and
 the approval is stale. Repeat the affected deterministic checks, visual
 inspection, and final approval before creating a new release version.
+
+### Rehearse Visual QA with a fresh installed wheel
+
+To test the handoff without using a private manuscript, use the matching
+source checkout to build and install a non-editable wheel into a dedicated
+virtual environment (`python -m pip wheel --no-deps . --wheel-dir dist`,
+then install the resulting `.whl` with that environment's `python -m pip install`).
+Using the same environment, run the matching
+`scripts/smoke_installed_wheel.py` from outside the checkout:
+
+```powershell
+python "C:\path\to\EJRIS\scripts\smoke_installed_wheel.py" --visual-handoff "$HOME\ejris-visual-rehearsal"
+ejris-studio
+```
+
+Choose a **new directory** under a private local folder, not a shared or
+cloud-synced location. The command does not overwrite existing files.
+The smoke script creates its own anonymous DOCX inputs and stops at
+**Visual QA**. It does not start a provider, record a visual or release
+approval, or publish anything. Use the printed `workspace` path in
+Studio's **Workspace root**, select **Wheel Smoke**, and open **Visual QA**.
+
+Inspect these five local downloads in this order:
+
+1. **Revised_Manuscript_Highlighted.docx**: check page breaks, layout, tables,
+   captions, and the intended highlight.
+2. **Revised_Manuscript_Clean.docx**: confirm the same text without revision
+   highlighting and no file repair warnings. Inspect both Word layouts.
+3. **Response_to_Reviewers.docx**: match the exact reviewer comment,
+   response, and location of the actual edit.
+4. **Revision_Master.xlsx**: confirm the approval state and approved draft
+   reference agree with the verified response and change.
+5. **Scientific_QA_Report.xlsx**: check open findings and blockers;
+   an unresolved finding is not an approval.
+
+If a hash changes, download and inspect the new version before recording any
+decision. The rehearsal is not sign-off on a real manuscript. For actual
+release, the named researcher first confirms the five exact artifacts, then
+separately verifies the evaluated artifact hashes and provides explicit final
+authorization in **Final Release**. A local package is not permission to
+send or publish it. Do not select or upload private materials for this
+rehearsal.
+
+
+For a separate Persian/English layout rehearsal, add `--bilingual` and use
+a different new directory. Select **Wheel Smoke Bilingual** in Studio. In
+both revised DOCX files, inspect the right-to-left Persian paragraph beside
+the left-to-right term, decimal and citation; check that the caption stays
+with its figure, the table is readable, the equation is intact, and the
+references start after the intentional page break. The automated test checks
+ordered Word XML and exact figure bytes, not visual layout in desktop Word.

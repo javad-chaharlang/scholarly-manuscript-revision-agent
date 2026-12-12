@@ -215,6 +215,13 @@
   },
   "additionalProperties": false,
   "properties": {
+    "approved_artifact_sha256": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Approved Artifact Sha256",
+      "type": "object"
+    },
     "blocker_reasons": {
       "items": {
         "type": "string"

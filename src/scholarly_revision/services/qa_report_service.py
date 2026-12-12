@@ -11,6 +11,7 @@ from scholarly_revision.models.scientific_audit import (
     AuditIssue,AuditIssueStatus,AuditSeverity,FinalReleaseReadiness,ScientificQAReport,
 )
 from scholarly_revision.services.gap_analysis_service import read_json,write_json
+from scholarly_revision.services.qa_currency_service import qa_report_current
 
 ISSUE_HEADERS=('Issue ID','Category','Severity','Description','Document Element ID','Section',
  'Evidence','Related Comment IDs','Related Action IDs','Status','Resolution Required',
@@ -184,7 +185,10 @@ def update_qa_workbook(path:str|Path,report:ScientificQAReport)->Path:
 
 def apply_qa_decisions(project_root:str|Path,decision_file:str|Path)->ScientificQAReport:
     root=Path(project_root).expanduser().resolve();report=ScientificQAReport.model_validate(
-        read_json(root/'audit'/'scientific_qa_report.json'));payload=read_json(decision_file)
+        read_json(root/'audit'/'scientific_qa_report.json'))
+    if not qa_report_current(root,report.model_dump(mode='json')):
+        raise ValueError('stale QA source snapshot; rerun scientific QA before importing decisions')
+    payload=read_json(decision_file)
     raw=payload.get('decisions') if isinstance(payload,dict) else None
     if not isinstance(raw,list):raise ValueError('decision file must contain a decisions list')
     by_id={i.issue_id:i for i in report.issues};seen=set()
@@ -237,6 +241,8 @@ def _reaggregate(report:ScientificQAReport)->ScientificQAReport:
 def verify_qa_resolutions(project_root:str|Path)->dict[str,Any]:
     root=Path(project_root).expanduser().resolve();report=ScientificQAReport.model_validate(
         read_json(root/'audit'/'scientific_qa_report.json'));errors=[]
+    if not qa_report_current(root,report.model_dump(mode='json')):
+        errors.append('stale QA source snapshot; rerun scientific QA')
     for item in report.issues:
         if item.status in {AuditIssueStatus.RESOLVED,AuditIssueStatus.ACCEPTED_RISK,AuditIssueStatus.NOT_APPLICABLE} and not (item.resolution or '').strip():
             errors.append(f'{item.issue_id} has no documented resolution')

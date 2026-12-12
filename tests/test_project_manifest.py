@@ -83,3 +83,58 @@ def test_manuscript_content_field_is_rejected() -> None:
     data['manuscript_content'] = 'synthetic text that must not be stored'
     with pytest.raises(ValidationError, match='manuscript content'):
         ProjectManifest.model_validate(data)
+
+
+@pytest.mark.parametrize('name', ['../private.docx', '..\\\\private.docx', 'C:private.docx', 'sub/qa.md', 'qa.md:stream', '..', 'qa.md.'])
+def test_unsafe_relative_output_name_is_rejected(name: str) -> None:
+    data = manifest_data()
+    data['output_names']['qa_report'] = name
+    with pytest.raises(ValidationError, match='safe single file names'):
+        ProjectManifest.model_validate(data)
+
+
+@pytest.mark.parametrize('failure', ['dump', 'fsync', 'replace'])
+def test_manifest_failed_save_preserves_previous_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    from scholarly_revision.services import config_loader
+
+    path = tmp_path / 'project_manifest.yaml'
+    original = ProjectManifest.model_validate(manifest_data())
+    updated = original.model_copy(update={'project_name': 'synthetic retry'})
+    config_loader.save_project_manifest(original, path)
+    before = path.read_bytes()
+
+    def fail(*args, **kwargs):
+        if failure == 'dump':
+            args[1].write('partial: [')
+        raise OSError('synthetic write failure')
+
+    with monkeypatch.context() as patch:
+        if failure == 'dump':
+            patch.setattr(config_loader.yaml, 'safe_dump', fail)
+        else:
+            patch.setattr(config_loader.os, failure, fail)
+        with pytest.raises(OSError, match='unable to save project manifest'):
+            config_loader.save_project_manifest(updated, path)
+
+    assert path.read_bytes() == before
+    assert config_loader.load_project_manifest(path) == original
+    assert list(tmp_path.iterdir()) == [path]
+    config_loader.save_project_manifest(updated, path)
+    assert config_loader.load_project_manifest(path) == updated
+
+
+def test_manifest_refuses_symlink_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scholarly_revision.services import config_loader
+
+    path = tmp_path / 'project_manifest.yaml'
+    manifest = ProjectManifest.model_validate(manifest_data())
+    # Exercise the refusal without requiring Windows symlink privileges.
+    monkeypatch.setattr(Path, 'is_symlink', lambda self: self == path)
+    with pytest.raises(OSError, match='unable to save project manifest'):
+        config_loader.save_project_manifest(manifest, path)
+    assert not path.exists()
+    assert not list(tmp_path.iterdir())

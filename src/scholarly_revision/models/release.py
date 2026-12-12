@@ -207,6 +207,7 @@ class FinalReleaseReport(BaseModel):
     warning_reasons: list[str] = Field(default_factory=list)
     final_author_approved: bool = False
     final_approval_by: str | None = None
+    approved_artifact_sha256: dict[str, str] = Field(default_factory=dict)
     final_approval_at: datetime | None = None
     release_permitted: bool = False
 

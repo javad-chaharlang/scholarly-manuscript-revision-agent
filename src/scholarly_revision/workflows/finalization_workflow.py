@@ -127,21 +127,23 @@ def run_final_consistency_check(
     project_root: str | Path,
     *,
     final_approval: dict | None = None,
+    require_permitted: bool = False,
 ) -> FinalConsistencyResult:
     root = Path(project_root).expanduser().resolve()
     package = ResponsePackage.model_validate(
         read_json(root / 'working' / 'response_package.json')
     )
     consistency = audit_cross_document_consistency(root, package)
+    release = evaluate_final_release(
+        root, list(consistency.findings), final_approval=final_approval,
+        require_permitted=require_permitted,
+    )
     json_path = write_json(
         root / 'audit' / 'final_consistency_report.json',
         consistency.to_dict(),
     )
     csv_path = _write_consistency_csv(
         root / 'audit' / 'final_consistency_report.csv', consistency
-    )
-    release = evaluate_final_release(
-        root, list(consistency.findings), final_approval=final_approval
     )
     if not evaluate_manual_visual_qa(root).passed:
         update_finalization_workbook(

@@ -69,7 +69,7 @@ python -m pip install -e .
 python scripts/run_app.py
 ```
 
-Open the local URL printed by the launcher. Select a private workspace outside the repository. The optional semantic integration uses the authenticated Codex CLI; no model API key is needed for local deterministic workflows.
+Open the local URL printed by the launcher. If you have built and installed the development wheel instead of using an editable checkout, launch the local Studio from any folder with `ejris-studio` (add `--headless` to open the printed URL yourself). On Linux, smoke tests exercise installed launch, local intake, deterministic QA, packaged prompts, and governed offline agent execution. They do not test live model access or publish a release. Select a private workspace outside the repository. The optional semantic integration uses the authenticated Codex CLI; no model API key is needed for local deterministic workflows.
 
 ## Development status
 

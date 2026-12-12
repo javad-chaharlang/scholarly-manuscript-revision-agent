@@ -12,6 +12,7 @@ from typing import Any
 from scholarly_revision.models.project_state import (
     ProjectAuditEvent, ProjectState, ProjectStateRecord,
 )
+from scholarly_revision.manuscript_workflow import MANUSCRIPT_WORKFLOW
 
 
 NEXT_ACTION = {
@@ -21,7 +22,10 @@ NEXT_ACTION = {
     ProjectState.GAP_ANALYSIS_PENDING: 'Prepare and import a source-grounded gap analysis.',
     ProjectState.PLAN_APPROVAL: 'Record an explicit decision for every revision action.',
     ProjectState.REVISION_DRAFTING: 'Prepare and import exact revision text drafts.',
-    ProjectState.TEXT_APPROVAL: 'Record an explicit decision for every draft text.',
+    ProjectState.TEXT_APPROVAL: (
+        'Approve every exact draft, then approve each reviewer-comment package '
+        '(response plus linked changes).'
+    ),
     ProjectState.REVISION_APPLICATION: 'Apply and verify approved text on versioned copies.',
     ProjectState.SCIENTIFIC_QA: 'Run deterministic scientific QA and resolve blockers.',
     ProjectState.RESPONSE_PREPARATION: 'Prepare, generate, and verify the response letter.',
@@ -31,49 +35,13 @@ NEXT_ACTION = {
     ProjectState.BLOCKED: 'Resolve the listed blockers before resuming the prior state.',
 }
 
+# Compatibility inventory only. The immutable workflow definition is authoritative.
 TRANSITIONS: dict[ProjectState, set[ProjectState]] = {
-    ProjectState.NEW: {ProjectState.INTAKE_PENDING},
-    ProjectState.INTAKE_PENDING: {
-        ProjectState.INTAKE_REVIEW, ProjectState.GAP_ANALYSIS_PENDING,
-        ProjectState.BLOCKED,
-    },
-    ProjectState.INTAKE_REVIEW: {
-        ProjectState.GAP_ANALYSIS_PENDING, ProjectState.BLOCKED,
-    },
-    ProjectState.GAP_ANALYSIS_PENDING: {
-        ProjectState.PLAN_APPROVAL, ProjectState.BLOCKED,
-    },
-    ProjectState.PLAN_APPROVAL: {
-        ProjectState.REVISION_DRAFTING, ProjectState.BLOCKED,
-    },
-    ProjectState.REVISION_DRAFTING: {
-        ProjectState.TEXT_APPROVAL, ProjectState.BLOCKED,
-    },
-    ProjectState.TEXT_APPROVAL: {
-        ProjectState.REVISION_APPLICATION, ProjectState.REVISION_DRAFTING,
-        ProjectState.BLOCKED,
-    },
-    ProjectState.REVISION_APPLICATION: {
-        ProjectState.SCIENTIFIC_QA, ProjectState.BLOCKED,
-    },
-    ProjectState.SCIENTIFIC_QA: {
-        ProjectState.RESPONSE_PREPARATION, ProjectState.BLOCKED,
-    },
-    ProjectState.RESPONSE_PREPARATION: {
-        ProjectState.VISUAL_QA, ProjectState.BLOCKED,
-    },
-    ProjectState.VISUAL_QA: {
-        ProjectState.READY_FOR_RELEASE, ProjectState.BLOCKED,
-    },
-    ProjectState.READY_FOR_RELEASE: {
-        ProjectState.RELEASED, ProjectState.VISUAL_QA,
-        ProjectState.SCIENTIFIC_QA, ProjectState.BLOCKED,
-    },
-    ProjectState.RELEASED: set(),
-    ProjectState.BLOCKED: set(ProjectState) - {
-        ProjectState.NEW, ProjectState.BLOCKED, ProjectState.RELEASED,
-    },
+    state: ({ProjectState(target) for target in MANUSCRIPT_WORKFLOW.allowed_targets(state.value)}
+            | ({ProjectState.BLOCKED} if state.value in MANUSCRIPT_WORKFLOW.blockable_states else set()))
+    for state in ProjectState if state is not ProjectState.BLOCKED
 }
+TRANSITIONS[ProjectState.BLOCKED] = {ProjectState(state) for state in MANUSCRIPT_WORKFLOW.blockable_states}
 
 _PROHIBITED_DETAIL_KEYS = (
     'exact_comment', 'original_comment', 'reviewer_comment',
@@ -131,12 +99,13 @@ class ProjectStateService:
             next_required_action=NEXT_ACTION[ProjectState.NEW],
             sequence=0, updated_at=now,
         )
-        self._atomic_write(record)
-        self._append(ProjectAuditEvent(
+        event = ProjectAuditEvent(
             sequence=0, timestamp=now, project_id=project_id,
             event_type='PROJECT_STATE_INITIALIZED', actor=actor,
             to_state=ProjectState.NEW, action='initialize',
-        ))
+        )
+        self._atomic_write(record)
+        self._append(event)
         return record
 
     def load(self) -> ProjectStateRecord:
@@ -155,26 +124,33 @@ class ProjectStateService:
     ) -> ProjectStateRecord:
         current = self.load()
         destination = ProjectState(target)
-        if destination not in TRANSITIONS[current.state]:
-            raise ValueError(
-                f'invalid project transition: {current.state.value} -> {destination.value}'
-            )
         if current.state is ProjectState.BLOCKED and destination is not current.blocked_from:
             raise ValueError('a blocked project may resume only its recorded prior state')
+        try:
+            MANUSCRIPT_WORKFLOW.require_transition(
+                current.state.value, destination.value,
+                blocked_from=current.blocked_from.value if current.blocked_from else None,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f'invalid project transition: {current.state.value} -> {destination.value}'
+            ) from exc
         now = datetime.now(UTC)
-        updated = current.model_copy(update={
+        updated = ProjectStateRecord.model_validate({
+            **current.model_dump(),
             'state': destination, 'previous_state': current.state,
             'blocked_from': None, 'blockers': [],
             'next_required_action': NEXT_ACTION[destination],
             'sequence': current.sequence + 1, 'updated_at': now,
         })
-        self._atomic_write(updated)
-        self._append(ProjectAuditEvent(
+        event = ProjectAuditEvent(
             sequence=updated.sequence, timestamp=now,
             project_id=current.project_id, event_type='STATE_TRANSITION',
             actor=actor, from_state=current.state, to_state=destination,
             action=action, details=_safe_details(details),
-        ))
+        )
+        self._atomic_write(updated)
+        self._append(event)
         return updated
 
     def block(
@@ -182,22 +158,26 @@ class ProjectStateService:
         details: dict[str, Any] | None = None,
     ) -> ProjectStateRecord:
         current = self.load()
-        if current.state in {ProjectState.BLOCKED, ProjectState.RELEASED}:
-            raise ValueError(f'cannot block a project in {current.state.value}')
+        try:
+            MANUSCRIPT_WORKFLOW.require_block(current.state.value)
+        except ValueError as exc:
+            raise ValueError(f'cannot block a project in {current.state.value}') from exc
         now = datetime.now(UTC)
-        updated = current.model_copy(update={
+        updated = ProjectStateRecord.model_validate({
+            **current.model_dump(),
             'state': ProjectState.BLOCKED, 'previous_state': current.state,
             'blocked_from': current.state, 'blockers': blockers,
             'next_required_action': NEXT_ACTION[ProjectState.BLOCKED],
             'sequence': current.sequence + 1, 'updated_at': now,
         })
-        self._atomic_write(updated)
-        self._append(ProjectAuditEvent(
+        event = ProjectAuditEvent(
             sequence=updated.sequence, timestamp=now,
             project_id=current.project_id, event_type='PROJECT_BLOCKED',
             actor=actor, from_state=current.state, to_state=ProjectState.BLOCKED,
             action=action, details=_safe_details(details),
-        ))
+        )
+        self._atomic_write(updated)
+        self._append(event)
         return updated
 
     def record_event(
@@ -206,18 +186,55 @@ class ProjectStateService:
     ) -> ProjectAuditEvent:
         current = self.load()
         now = datetime.now(UTC)
-        updated = current.model_copy(update={
+        updated = ProjectStateRecord.model_validate({
+            **current.model_dump(),
             'sequence': current.sequence + 1, 'updated_at': now,
         })
-        self._atomic_write(updated)
         event = ProjectAuditEvent(
             sequence=updated.sequence, timestamp=now,
             project_id=current.project_id, event_type=event_type,
             actor=actor, from_state=current.state, to_state=current.state,
             action=action, details=_safe_details(details),
         )
+        self._atomic_write(updated)
         self._append(event)
         return event
+
+    def recover_release_transition(
+        self, *, actor: str, approval_details: dict[str, Any],
+    ) -> ProjectStateRecord:
+        '''Restore only the auditable transition already committed to project state.'''
+        state = self.load()
+        if state.state is not ProjectState.RELEASED or state.previous_state is not ProjectState.READY_FOR_RELEASE:
+            raise ValueError('release transition recovery requires an exact persisted released state')
+        timeline = self.timeline()
+        if not timeline or any(
+            event.sequence != index or event.project_id != state.project_id
+            for index, event in enumerate(timeline)
+        ):
+            raise ValueError('release timeline is not continuous; manual review required')
+        expected = ProjectAuditEvent(
+            sequence=state.sequence, timestamp=state.updated_at, project_id=state.project_id,
+            event_type='STATE_TRANSITION', actor=actor, from_state=ProjectState.READY_FOR_RELEASE,
+            to_state=ProjectState.RELEASED, action='build_release_package',
+            details=_safe_details({'release_name': approval_details['release_name']}),
+        )
+        already_recorded = timeline[-1] == expected
+        prior = timeline[-2] if already_recorded and len(timeline) > 1 else timeline[-1]
+        if (
+            prior.sequence != state.sequence - 1
+            or prior.event_type != 'FINAL_APPROVAL_RECORDED'
+            or prior.action != 'final_release'
+            or prior.actor != actor
+            or prior.from_state is not ProjectState.READY_FOR_RELEASE
+            or prior.to_state is not ProjectState.READY_FOR_RELEASE
+            or prior.details != _safe_details(approval_details)
+            or prior.timestamp > state.updated_at
+        ):
+            raise ValueError('release transition lacks its exact approval event; manual review required')
+        if not already_recorded:
+            self._append(expected)
+        return state
 
     def timeline(self) -> list[ProjectAuditEvent]:
         if not self.timeline_path.is_file():

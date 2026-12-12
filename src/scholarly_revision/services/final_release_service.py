@@ -10,7 +10,7 @@ from docx import Document
 from openpyxl import load_workbook
 
 from scholarly_revision.models.release import (
-    ConsistencyFinding, FinalReleaseCheck, FinalReleaseChecklist,
+    MANUAL_VISUAL_QA_ARTIFACTS, ConsistencyFinding, FinalReleaseCheck, FinalReleaseChecklist,
     FinalReleaseReport,
 )
 from scholarly_revision.models.response_package import ResponsePackage, ResponseStatus
@@ -19,10 +19,13 @@ from scholarly_revision.models.scientific_audit import (
 )
 from scholarly_revision.services.config_loader import load_project_manifest
 from scholarly_revision.services.gap_analysis_service import read_json, write_json
+from scholarly_revision.services.project_workspace import sha256_file
 from scholarly_revision.services.manual_visual_qa_service import (
     evaluate_manual_visual_qa,
 )
 from scholarly_revision.services.response_letter_service import load_response_sources
+from scholarly_revision.services.response_verification_service import response_report_current
+from scholarly_revision.services.qa_currency_service import qa_report_current
 from scholarly_revision.tools.docx_clean_copy import validate_text_equivalence
 from scholarly_revision.tools.highlight_auditor import audit_highlights
 
@@ -59,6 +62,33 @@ def _approval(root: Path, explicit: dict[str, Any] | None) -> dict[str, Any]:
     return read_json(path) if path.is_file() else {}
 
 
+def final_release_artifact_hashes(root: Path) -> dict[str, str]:
+    """Hash exactly the five author-reviewed, canonical output files."""
+    return {
+        name: sha256_file(root / 'outputs' / name)
+        for name in MANUAL_VISUAL_QA_ARTIFACTS
+    }
+
+
+def current_final_release_approval(
+    root: Path, explicit: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    approval = _approval(root, explicit)
+    if not isinstance(approval, dict):
+        return {}, False
+    if not (
+        approval.get('approved') is True
+        and approval.get('decision') == 'APPROVE'
+        and str(approval.get('decision_maker') or '').strip()
+        and str(approval.get('decision_timestamp') or '').strip()
+    ):
+        return approval, False
+    try:
+        return approval, approval.get('artifact_sha256') == final_release_artifact_hashes(root)
+    except OSError:
+        return approval, False
+
+
 def _check(category: str, passed: bool, *evidence: str, notes: str | None = None) -> FinalReleaseCheck:
     return FinalReleaseCheck(
         category=category, passed=passed, evidence=list(evidence), notes=notes
@@ -80,6 +110,7 @@ def evaluate_final_release(
     findings: list[ConsistencyFinding | dict] | None = None,
     *,
     final_approval: dict[str, Any] | None = None,
+    require_permitted: bool = False,
 ) -> FinalReleaseReport:
     root = Path(project_root).expanduser().resolve()
     sources = load_response_sources(root)
@@ -93,7 +124,8 @@ def evaluate_final_release(
         findings = raw.get('findings', [])
     consistency = [ConsistencyFinding.model_validate(item) for item in findings]
     qa = sources['qa']
-    approval = _approval(root, final_approval)
+    qa_current = qa_report_current(root, qa)
+    approval, approved = current_final_release_approval(root, final_approval)
     agent_settings_path = root / 'config' / 'agent_settings.json'
     agent_settings = read_json(agent_settings_path) if agent_settings_path.is_file() else {}
     pilot_mode = agent_settings.get('pilot_mode') is True
@@ -105,7 +137,6 @@ def evaluate_final_release(
         and bool(pilot_checks.get('decision_maker'))
         and bool(pilot_checks.get('decision_timestamp'))
     )
-    approved = approval.get('approved') is True or approval.get('decision') == 'APPROVE'
     approver = approval.get('decision_maker') or approval.get('approved_by')
     approved_at = approval.get('decision_timestamp') or approval.get('approved_at')
     highlighted = root / 'outputs' / 'Revised_Manuscript_Highlighted.docx'
@@ -181,7 +212,6 @@ def evaluate_final_release(
         'decision_record': str(visual_evaluation.record_path),
         'notes': visual_evaluation.reason,
     }
-    write_json(visual_path, visual)
     files_open = True
     try:
         Document(highlighted)
@@ -216,13 +246,13 @@ def evaluate_final_release(
             qa, {'RESULT_INTEGRITY', 'NUMERICAL_CONSISTENCY'}
         )),
         _check(RELEASE_CHECK_CATEGORIES[9], not blocking and not qa_blockers),
-        _check(RELEASE_CHECK_CATEGORIES[10], bool(qa) and str(
+        _check(RELEASE_CHECK_CATEGORIES[10], qa_current and str(
             qa.get('final_release_readiness')
-        ) in {'READY', 'READY_WITH_WARNINGS'}),
+        ) in {'READY', 'READY_WITH_WARNINGS'}, notes=None if qa_current else 'STALE_QA_SOURCE_SNAPSHOT'),
         _check(RELEASE_CHECK_CATEGORIES[11], _qa_pass(qa, {'FRONT_MATTER'})),
         _check(RELEASE_CHECK_CATEGORIES[12], _qa_pass(qa, {'FIGURE_TABLE'})),
         _check(RELEASE_CHECK_CATEGORIES[13], _qa_pass(qa, {'EQUATION_SYMBOL'})),
-        _check(RELEASE_CHECK_CATEGORIES[14], response_report.get('passed') is True),
+        _check(RELEASE_CHECK_CATEGORIES[14], response_report_current(root, response_report)),
         _check(RELEASE_CHECK_CATEGORIES[15], files_open),
         _check(RELEASE_CHECK_CATEGORIES[16], outside_git),
         _check(RELEASE_CHECK_CATEGORIES[17], all(
@@ -235,7 +265,10 @@ def evaluate_final_release(
             str(visual_evaluation.record_path),
             notes=None if visual_complete else 'MANUAL_VISUAL_QA_REQUIRED',
         ),
-        _check(RELEASE_CHECK_CATEGORIES[19], approved),
+        _check(
+            RELEASE_CHECK_CATEGORIES[19], approved,
+            notes=None if approved else 'FRESH_ARTIFACT_BOUND_FINAL_APPROVAL_REQUIRED',
+        ),
         _check(RELEASE_CHECK_CATEGORIES[20], pilot_approved),
     ]
     prohibited_failures = {
@@ -286,6 +319,7 @@ def evaluate_final_release(
         blocker_reasons=list(dict.fromkeys(blocker_reasons)),
         warning_reasons=list(dict.fromkeys(warning_reasons)),
         final_author_approved=approved,
+        approved_artifact_sha256=approval["artifact_sha256"] if approved else {},
         final_approval_by=str(approver) if approved and approver else None,
         final_approval_at=approved_at if approved else None,
         release_permitted=(
@@ -293,6 +327,11 @@ def evaluate_final_release(
             or readiness is FinalReleaseReadiness.READY_WITH_WARNINGS and approved
         ),
     )
+    # A release preflight may evaluate a prospective, not-yet-persisted
+    # approval. Do not write reports claiming it if the package is refused.
+    if require_permitted and not report.release_permitted:
+        raise ValueError('final release gate refused the current artifacts')
+    write_json(visual_path, visual)
     write_json(
         root / 'audit' / 'final_release_checklist.json',
         checklist.model_dump(mode='json'),

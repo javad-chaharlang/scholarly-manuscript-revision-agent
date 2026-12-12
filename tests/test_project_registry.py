@@ -43,3 +43,16 @@ def test_registry_persists_and_resumes_outside_git(tmp_path: Path) -> None:
 def test_registry_rejects_repository_workspace() -> None:
     with pytest.raises(ValueError, match='outside'):
         ProjectRegistry(ROOT)
+
+
+def test_registry_rejects_foreign_project_on_reload(tmp_path: Path) -> None:
+    import json
+    workspace = tmp_path / 'workspace'
+    project = _project(workspace)
+    registry = ProjectRegistry(workspace)
+    registry.register(project, ProjectState.GAP_ANALYSIS_PENDING)
+    data = json.loads(registry.path.read_text(encoding='utf-8'))
+    data['projects'][0]['project_root'] = str(tmp_path / 'foreign')
+    registry.path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises(ValueError, match='inside the selected workspace'):
+        registry.list_projects()

@@ -4,7 +4,7 @@ build-backend = 'setuptools.build_meta'
 
 [project]
 name = 'scholarly-manuscript-revision-agent'
-version = '0.4.0'
+version = '0.6.0'
 description = 'Deterministic source-grounded scholarly manuscript revision workflows'
 requires-python = '>=3.11'
 dependencies = [
@@ -16,6 +16,9 @@ dependencies = [
     'streamlit>=1.57,<2',
 ]
 
+[project.scripts]
+ejris-studio = 'scholarly_revision.launcher:main'
+
 [project.optional-dependencies]
 dev = [
     'pytest>=8,<10',
@@ -26,6 +29,9 @@ package-dir = {'' = 'src'}
 
 [tool.setuptools.packages.find]
 where = ['src']
+
+[tool.setuptools.package-data]
+scholarly_revision = ['skill_manifest.json', 'domain_packs.json', 'scientific_qa_config.yaml', 'agent_prompts/*.txt']
 
 [tool.pytest.ini_options]
 testpaths = ['tests']

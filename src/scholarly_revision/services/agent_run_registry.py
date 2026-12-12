@@ -1,6 +1,7 @@
 '''Atomic file-based task/run registry inside each confidential project.'''
 from __future__ import annotations
 import json
+import hashlib
 import os
 import tempfile
 import time
@@ -86,6 +87,16 @@ class AgentRunRegistry:
             _atomic_json(self.task_path(task.task_id), task.model_dump(mode='json'))
         return self.task_path(task.task_id)
 
+    def save_task_if_unchanged(self, prior: AgentTask, updated: AgentTask) -> Path:
+        if prior.task_id != updated.task_id or prior.project_id != updated.project_id:
+            raise ValueError('task update changes its identity')
+        with self.lock(prior.task_id):
+            if self.load_task(prior.task_id) != prior:
+                raise ValueError('approved task changed during queuing; review it again')
+            path = self.task_path(prior.task_id)
+            _atomic_json(path, updated.model_dump(mode='json'))
+            return path
+
     def add_task(self, task: AgentTask) -> Path:
         if self.task_path(task.task_id).exists():
             raise FileExistsError(f'duplicate task ID: {task.task_id}')
@@ -124,11 +135,17 @@ class AgentRunRegistry:
         _atomic_json(path, manifest.model_dump(mode='json'))
         return path
 
-    def load_context(self, task_id: str) -> AgentContextManifest:
+    def load_context_snapshot(self, task_id: str) -> tuple[AgentContextManifest, str]:
         path = self.tasks_dir / f'{task_id}.context.json'
         if not path.is_file():
             raise FileNotFoundError(f'agent context not found: {task_id}')
-        return AgentContextManifest.model_validate_json(path.read_text(encoding='utf-8'))
+        if path.is_symlink() or not path.resolve().is_relative_to(self.root):
+            raise ValueError('agent context is outside the project or a symbolic link')
+        data = path.read_bytes()
+        return AgentContextManifest.model_validate_json(data), hashlib.sha256(data).hexdigest()
+
+    def load_context(self, task_id: str) -> AgentContextManifest:
+        return self.load_context_snapshot(task_id)[0]
 
     def create_run(
         self, run: AgentRun, task: AgentTask, context: AgentContextManifest,
@@ -138,19 +155,28 @@ class AgentRunRegistry:
         with self.lock('project-active-run'):
             if any(item.status in ACTIVE_RUNS for item in self.runs()):
                 raise ValueError('another semantic task is already active for this project')
-            if directory.exists():
+            if self.runs_dir.is_symlink():
+                raise ValueError('agent run directory must not be a symbolic link')
+            if directory.exists() or directory.is_symlink():
                 raise FileExistsError(f'duplicate run ID: {run.run_id}')
-            directory.mkdir(parents=True)
-            _atomic_json(directory / 'task.json', task.model_dump(mode='json'))
-            _atomic_json(directory / 'context_manifest.json', context.model_dump(mode='json'))
-            _write_text(directory / 'prompt.txt', prompt)
-            _write_text(directory / 'prompt_hash.txt', run.prompt_sha256 + '\n')
-            _atomic_json(directory / 'output_schema.json', output_schema)
-            _atomic_json(directory / 'author_decision.json', {
-                'decision': None, 'decision_maker': None,
-                'decision_timestamp': None, 'approval_inferred': False,
-            })
-            self.save_run(run)
+            # The worker and UI see only the complete, published RUN-* bundle.
+            with tempfile.TemporaryDirectory(prefix='.pending-run-', dir=self.runs_dir,
+                                             ignore_cleanup_errors=True) as staging_root:
+                staged = Path(staging_root) / run.run_id
+                staged.mkdir(mode=0o700)
+                _atomic_json(staged / 'task.json', task.model_dump(mode='json'))
+                _atomic_json(staged / 'context_manifest.json', context.model_dump(mode='json'))
+                _write_text(staged / 'prompt.txt', prompt)
+                _write_text(staged / 'prompt_hash.txt', run.prompt_sha256 + '\n')
+                _atomic_json(staged / 'output_schema.json', output_schema)
+                _atomic_json(staged / 'author_decision.json', {
+                    'decision': None, 'decision_maker': None,
+                    'decision_timestamp': None, 'approval_inferred': False,
+                })
+                _atomic_json(staged / 'run_manifest.json', run.model_dump(mode='json'))
+                if directory.exists() or directory.is_symlink():
+                    raise FileExistsError(f'duplicate run ID: {run.run_id}')
+                staged.rename(directory)
         return directory
 
     def save_run(self, run: AgentRun) -> Path:
@@ -188,7 +214,7 @@ class AgentRunRegistry:
         allowed = {
             'raw_output.json', 'validated_output.json', 'validation_report.json',
             'author_decision.json', 'run_manifest.json', 'task.json',
-            'context_manifest.json', 'output_schema.json',
+            'context_manifest.json', 'output_schema.json', 'provider_receipt.json',
         }
         if name not in allowed:
             raise ValueError(f'unsupported run JSON artifact: {name}')

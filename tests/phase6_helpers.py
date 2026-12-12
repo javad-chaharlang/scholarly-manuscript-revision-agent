@@ -10,7 +10,7 @@ TESTS=Path(__file__).parent
 MANUSCRIPT=TESTS/'fixtures'/'synthetic_scientific_audit_manuscript.docx'
 RESULTS=TESTS/'fixtures'/'synthetic_results_registry.json'
 REFERENCES=TESTS/'fixtures'/'synthetic_reference_registry.json'
-CONFIG=TESTS.parent/'templates'/'scientific_qa_config.yaml'
+CONFIG=TESTS.parent/'src'/'scholarly_revision'/'scientific_qa_config.yaml'
 REVIEWERS=TESTS/'fixtures'/'synthetic_reviewer_comments.docx'
 
 def make_qa_project(tmp_path:Path)->tuple[Path,Path,Path]:

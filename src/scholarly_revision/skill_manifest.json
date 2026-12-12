@@ -1,0 +1,36 @@
+{
+  "id": "manuscript_revision",
+  "version": "1.0.0",
+  "core_api": "1",
+  "title": "Scholarly Manuscript Revision",
+  "entry_workflow": "manuscript_revision",
+  "capabilities": [
+    "reviewer_analysis",
+    "revision_planning",
+    "manuscript_revision",
+    "scientific_qa",
+    "response_generation",
+    "research_notes"
+  ],
+  "semantic_tasks": [
+    "COMMENT_INTERPRETATION",
+    "GAP_ANALYSIS",
+    "REVISION_PLAN_DRAFT",
+    "REVISION_TEXT_DRAFT",
+    "PREAPPLICATION_RESPONSE_DRAFT",
+    "REFERENCE_NEED_ANALYSIS",
+    "SEMANTIC_QA_REVIEW",
+    "RESPONSE_LETTER_DRAFT",
+    "GENERAL_RESEARCH_NOTE"
+  ],
+  "permissions": {
+    "workspace_read": true,
+    "approved_artifact_write": true,
+    "external_network": "approval_required"
+  },
+  "governance": {
+    "human_approval": "required",
+    "evidence_grounding": "required",
+    "traceability": "required"
+  }
+}

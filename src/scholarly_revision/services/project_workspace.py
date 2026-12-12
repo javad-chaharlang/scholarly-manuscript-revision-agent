@@ -89,8 +89,9 @@ def create_project_workspace(
         raise ValueError('workspace root must be outside the Git repository')
 
     slug = safe_project_slug(project_name)
-    project_root = (root / slug).resolve()
-    if project_root.parent != root:
+    candidate = root / slug
+    project_root = candidate.resolve()
+    if candidate.is_symlink() or project_root.parent != root:
         raise ValueError('project slug escaped the workspace root')
     root.mkdir(parents=True, exist_ok=True)
     if project_root.exists():
@@ -98,9 +99,17 @@ def create_project_workspace(
             raise FileExistsError(
                 f'project already exists; use --force to replace it: {project_root}'
             )
-        shutil.rmtree(project_root)
+        if (not project_root.is_dir()
+                or not all((project_root / name).is_dir() and not (project_root / name).is_symlink()
+                           for name in WORKSPACE_DIRECTORIES)
+                or not (project_root / 'config' / 'agent_settings.json').is_file()):
+            raise ValueError('refusing to replace an unrecognized project directory')
+        # Explicit force replaces the active directory, not the research data.
+        from uuid import uuid4
+        archive = root / f'.{slug}.replaced-{uuid4().hex}'
+        project_root.rename(archive)
 
-    project_root.mkdir()
+    project_root.mkdir(mode=0o700)
     directories = {name: project_root / name for name in WORKSPACE_DIRECTORIES}
     for directory in directories.values():
         directory.mkdir()
@@ -142,8 +151,10 @@ def copy_input_file(
     source = Path(source_path).expanduser().resolve()
     if not source.is_file():
         raise FileNotFoundError(f'input file not found or unreadable: {source}')
+    if workspace.input.is_symlink() or workspace.input.resolve().parent != workspace.root.resolve():
+        raise ValueError('project input directory escaped its workspace')
     destination = workspace.input / source.name
-    if destination.exists():
+    if destination.exists() or destination.is_symlink():
         raise FileExistsError(f'input file name collision: {source.name}')
     try:
         shutil.copy2(source, destination)

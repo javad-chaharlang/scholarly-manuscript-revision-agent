@@ -1,18 +1,13 @@
 from __future__ import annotations
 from pathlib import Path
-import zipfile
-from io import BytesIO
 import streamlit as st
-from scholarly_revision.ui.components.studio import banner, download, empty_state, page_header, state_banner
+from scholarly_revision.tools.release_package_builder import (
+    read_verified_release_files, zip_verified_release_files,
+)
+from scholarly_revision.ui.components.studio import banner, empty_state, page_header, state_banner
+from scholarly_revision.ui.i18n import t
 from scholarly_revision.ui.project_data import release_report
 from scholarly_revision.ui.state import redact_exception
-
-def _zip_package(path: Path) -> bytes:
-    data = BytesIO()
-    with zipfile.ZipFile(data, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        for file in sorted(path.rglob('*')):
-            if file.is_file(): archive.write(file, file.relative_to(path).as_posix())
-    return data.getvalue()
 
 def render(orchestrator, project_root, actor) -> None:
     page_header('Final Release', 'Release-control dashboard: every mandatory gate remains authoritative.',
@@ -31,25 +26,61 @@ def render(orchestrator, project_root, actor) -> None:
     if blockers: banner('blocker', '\n'.join(blockers))
     if warnings: banner('warning', '\n'.join(warnings))
     allowed = orchestrator.available_actions(root); project_id = root.name
-    with st.form('release_v9', border=True):
+    recovering = allowed.get('recover_release_status', False)
+    if recovering:
+        st.info(t('release_status_recovery_hint', st.session_state))
+    if allowed.get('reopen_visual_qa'):
+        banner('warning', t('release_stale_visual_hint', st.session_state))
+        if st.button(t('release_reopen_visual_button', st.session_state)):
+            if not actor.strip():
+                st.error(t('release_actor_required', st.session_state))
+            else:
+                try:
+                    orchestrator.reopen_visual_qa(root, actor=actor)
+                    st.rerun()
+                except Exception as exc:
+                    st.error(redact_exception(exc))
+    expected = f'RELEASE {project_id}'
+    with st.form(f'release_v9_{project_id}', border=True):
         release_name = st.text_input('Immutable release name', value='release_v001')
         maker = st.text_input('Final approver', value=actor)
-        confirmation = st.text_input(f'Type exactly: RELEASE {project_id}')
+        confirmation = st.text_input(f'Type exactly: {expected}')
         acknowledged = st.checkbox('I approve this exact evaluated artifact set for final release.')
-        submitted = st.form_submit_button('Build immutable release', type='primary',
-            disabled=not allowed['final_release'] or not acknowledged or confirmation != f'RELEASE {project_id}')
-    if submitted:
+        # Streamlit form updates arrive only on submit. Gate project state
+        # here, then validate the actual submitted values before any mutation.
+        submitted = st.form_submit_button(
+            t('release_status_recovery_button', st.session_state) if recovering else 'Build immutable release',
+            type='primary', disabled=not (allowed['final_release'] or recovering),
+        )
+    if submitted and not acknowledged:
+        st.error(t('release_ack_required', st.session_state))
+    elif submitted and confirmation != expected:
+        st.error(t('release_confirmation_required', st.session_state).format(expected=expected))
+    elif submitted and not maker.strip():
+        st.error(t('release_approver_required', st.session_state))
+    elif submitted and not actor.strip():
+        st.error(t('release_actor_required', st.session_state))
+    elif submitted:
         try:
             with st.status('Revalidating gates and building immutable package...', expanded=True):
-                orchestrator.final_release(root, release_name=release_name, decision_maker=maker,
+                orchestrator.final_release(root, release_name=release_name, decision_maker=maker.strip(),
                                            confirmation=confirmation, actor=actor)
             st.success('Immutable release created.'); st.rerun()
         except Exception as exc: st.error(redact_exception(exc))
     packages = sorted((root / 'Submission_Package').glob('release_v*')) if (root / 'Submission_Package').is_dir() else []
     for package in packages:
         with st.expander(package.name):
-            for file in sorted(package.rglob('*')):
-                if file.is_file(): download(file, f'Download {file.name}', f'release_{package.name}_{file.name}')
-            st.download_button('Download complete ZIP', _zip_package(package),
+            try:
+                files = read_verified_release_files(package)
+            except (OSError, ValueError):
+                st.error(t('release_download_blocked', st.session_state))
+                continue
+            for name, payload in sorted(files.items()):
+                st.download_button(
+                    f'Download {name}', payload, file_name=name,
+                    mime='application/octet-stream', icon=':material/download:',
+                    key=f'release_{package.name}_{name}',
+                )
+            st.download_button('Download complete ZIP', zip_verified_release_files(files),
                                file_name=f'{package.name}.zip', mime='application/zip',
                                icon=':material/folder_zip:', key=f'zip_{package.name}')

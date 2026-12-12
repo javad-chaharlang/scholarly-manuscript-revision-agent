@@ -1,0 +1,84 @@
+[
+  {
+    "id": "general_science",
+    "title": "General scientific research",
+    "version": "1.0.0",
+    "core_api": "1",
+    "skill_id": "manuscript_revision",
+    "scientific_evidence": false,
+    "checks": [
+      {
+        "id": "claim_scope",
+        "guidance": "Distinguish observations, interpretations and hypotheses. Flag unsupported causal or novelty claims."
+      },
+      {
+        "id": "reproducibility",
+        "guidance": "Check whether data, methods, parameters and evaluation conditions are documented in the supplied records."
+      },
+      {
+        "id": "uncertainty",
+        "guidance": "Flag missing uncertainty estimates, sample sizes, assumptions and limitations where applicable."
+      }
+    ]
+  },
+  {
+    "id": "ai_machine_learning",
+    "title": "Artificial intelligence and machine learning",
+    "version": "1.0.0",
+    "core_api": "1",
+    "skill_id": "manuscript_revision",
+    "scientific_evidence": false,
+    "checks": [
+      {
+        "id": "data_split",
+        "guidance": "Check for data leakage and document train, validation and test separation, including group or temporal splits when relevant."
+      },
+      {
+        "id": "baseline_fairness",
+        "guidance": "Compare baselines on equivalent data, evaluation protocols and computational budgets; flag missing comparisons."
+      },
+      {
+        "id": "metric_integrity",
+        "guidance": "Check metric definitions, averaging, class imbalance and uncertainty. Do not infer metrics from absent results."
+      },
+      {
+        "id": "reproducibility",
+        "guidance": "Check documented seeds, preprocessing, hyperparameters, software versions and hardware or compute budget."
+      },
+      {
+        "id": "generalization",
+        "guidance": "Distinguish in-distribution performance, external validation and unsupported generalization claims."
+      }
+    ]
+  },
+  {
+    "id": "quantum_computing",
+    "title": "Quantum computing and quantum machine learning",
+    "version": "1.0.0",
+    "core_api": "1",
+    "skill_id": "manuscript_revision",
+    "scientific_evidence": false,
+    "checks": [
+      {
+        "id": "execution_provenance",
+        "guidance": "Distinguish analytical results, ideal simulation, noisy simulation and physical hardware execution; never infer hardware evidence."
+      },
+      {
+        "id": "resource_accounting",
+        "guidance": "Check qubit count, ancillas, circuit depth, gate basis, two-qubit gates and transpilation assumptions when relevant."
+      },
+      {
+        "id": "baseline_comparison",
+        "guidance": "Require equivalent task definitions, precision, data access assumptions and fair classical comparison before claiming an advantage."
+      },
+      {
+        "id": "sampling_noise",
+        "guidance": "Check shot counts, uncertainty, noise model and mitigation assumptions; flag missing experimental records."
+      },
+      {
+        "id": "reproducibility",
+        "guidance": "Check backend or simulator, software versions, seeds and circuit configuration when available. Do not invent parameters."
+      }
+    ]
+  }
+]

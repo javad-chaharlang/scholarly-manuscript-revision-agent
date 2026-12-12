@@ -45,6 +45,25 @@ def test_stale_approved_target_stops_without_output(tmp_path: Path) -> None:
     from scholarly_revision.services.gap_analysis_service import write_json
     write_json(root / 'working' / 'revision_drafts.json', payload)
     import pytest
-    with pytest.raises(ValueError, match='stale target hash'):
+    with pytest.raises(ValueError, match='changed after researcher approval'):
         apply_approved_revisions(root, MANUSCRIPT)
     assert not (root / 'outputs' / 'Revised_Manuscript_Highlighted.docx').exists()
+
+
+def test_downloadable_manuscripts_must_match_immutable_versions(tmp_path: Path) -> None:
+    import pytest
+    from docx import Document
+    from scholarly_revision.tools.docx_clean_copy import create_clean_copy
+    root = setup_approved_project(tmp_path)
+    result = apply_approved_revisions(root, MANUSCRIPT)
+    document = Document(result.highlighted_path)
+    document.add_paragraph('Unapproved synthetic addition.')
+    document.save(result.highlighted_path)
+    result.clean_path.unlink()
+    create_clean_copy(result.highlighted_path, result.clean_path)
+    with pytest.raises(ValueError, match='downloadable_outputs_match_versions'):
+        verify_revision_outputs(root, MANUSCRIPT)
+    report = read_json(root / 'audit' / 'revision_output_verification_report.json')
+    assert report['checks']['highlighted_clean_package_equivalent']
+    assert report['checks']['output_hashes_exist_and_match']
+    assert not report['checks']['downloadable_outputs_match_versions']

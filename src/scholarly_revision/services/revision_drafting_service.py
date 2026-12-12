@@ -19,6 +19,7 @@ from scholarly_revision.models.reviewer import ReviewerComment, RevisionAction
 from scholarly_revision.models.revision_draft import RevisionDraft
 from scholarly_revision.services.gap_analysis_service import read_json
 from scholarly_revision.services.project_workspace import sha256_file
+from scholarly_revision.services.linked_support_service import linked_support_snapshot
 
 
 _ABSOLUTE_LOCATION = re.compile(
@@ -50,6 +51,10 @@ def load_project_revision_sources(
     if not isinstance(plan, dict) or not isinstance(plan.get('actions'), list):
         raise ValueError('revision_plan.json must contain an actions list')
     actions = [RevisionAction.model_validate(item) for item in plan['actions']]
+    response_only_receipt = root / 'audit' / 'response_only_plan_approval.json'
+    if (response_only_receipt.exists() or response_only_receipt.is_symlink()
+            or any(action.change_type.value == 'RESPONSE_ONLY' for action in actions)):
+        raise ValueError('response-only plan cannot authorize a manuscript edit workflow')
     structure = read_json(root / 'working' / 'manuscript_structure.json')
     if not isinstance(structure, dict) or not isinstance(structure.get('elements'), list):
         raise ValueError('manuscript_structure.json must contain structural elements')
@@ -306,11 +311,14 @@ def import_revision_drafts(
     action_map = {item.action_id: item for item in actions}
     aliases, _ = _element_index(structure)
     prepared = read_json(root / 'working' / 'revision_draft_template.json')
-    prepared_ids = {
-        item['draft']['draft_id']
+    prepared_by_id = {
+        item['draft']['draft_id']: RevisionDraft.model_validate(item['draft'])
         for item in prepared.get('drafts', [])
         if isinstance(item, dict) and isinstance(item.get('draft'), dict)
     }
+    prepared_ids = set(prepared_by_id)
+    if len(prepared_ids) != len(prepared.get('drafts', [])):
+        raise ValueError('prepared draft inventory is malformed or contains duplicate IDs')
 
     imported_entries: list[dict[str, Any]] = []
     seen_drafts: set[str] = set()
@@ -353,8 +361,26 @@ def import_revision_drafts(
             raise ValueError(f'{draft.draft_id} original text snapshot mismatch')
         if draft.original_text_hash != sha256_text(snapshot):
             raise ValueError(f'{draft.draft_id} original-text hash mismatch')
+        baseline = prepared_by_id[draft.draft_id]
+        # Semantic drafting cannot change the approved action, target or execution policy.
+        for field in ('action_id', 'comment_ids', 'source_document_hash',
+                      'target_element_ids', 'target_section', 'operation',
+                      'original_text_snapshot', 'original_text_hash', 'highlight',
+                      'table_id', 'table_row', 'table_column', 'deletion_justification',
+                      'compatible_with_draft_ids', 'manual_handling_required',
+                      'manual_handling_reasons'):
+            if getattr(draft, field) != getattr(baseline, field):
+                raise ValueError(f'{draft.draft_id} changed prepared field: {field}')
+        if (draft.approval_state.value != 'PENDING' or draft.author_decision is not None
+                or draft.approved_text is not None or draft.author_modified_text is not None
+                or draft.decision_maker is not None or draft.decision_timestamp is not None
+                or draft.application_status != 'NOT_APPLIED' or draft.output_version is not None
+                or draft.verified_location is not None
+                or draft.draft_status.value not in {'PREPARED', 'DRAFTED', 'AWAITING_TEXT_APPROVAL'}):
+            raise ValueError(f'{draft.draft_id} contains unauthorized approval or application state')
         if draft.operation is not RevisionOperation.DELETE_PARAGRAPH and not draft.proposed_text.strip():
             raise ValueError(f'{draft.draft_id} has empty replacement text')
+        linked_support_snapshot(root, draft)  # Reject fabricated or unrelated local identifiers.
         if draft.scientific_claim_ids and not draft.evidence_ids:
             raise ValueError(f'{draft.draft_id} proposes claims without evidence links')
         if action.evidence_requirements and draft.scientific_claim_ids and not draft.evidence_ids:

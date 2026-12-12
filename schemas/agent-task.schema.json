@@ -36,6 +36,7 @@
         "GAP_ANALYSIS",
         "REVISION_PLAN_DRAFT",
         "REVISION_TEXT_DRAFT",
+        "PREAPPLICATION_RESPONSE_DRAFT",
         "REFERENCE_NEED_ANALYSIS",
         "SEMANTIC_QA_REVIEW",
         "RESPONSE_LETTER_DRAFT",
@@ -129,6 +130,14 @@
       ],
       "default": null,
       "title": "Last Error Message"
+    },
+    "prerequisite_task_ids": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "title": "Prerequisite Task Ids",
+      "type": "array"
     },
     "priority": {
       "$ref": "#/$defs/AgentTaskPriority",

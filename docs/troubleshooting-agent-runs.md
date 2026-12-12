@@ -62,3 +62,34 @@ Test Codex Connection performs only local version, help, and login-status
 commands. Run Safe JSON Smoke Test is an explicit live action from Settings
 and sends only the anonymous health sentence documented in the script. Normal
 tests mock the CLI and never make live model calls.
+
+If a partial gap-analysis import recorded its staged audit event but was
+interrupted before the import status changed, the same actor may explicitly
+retry the same approved run. EJRIS verifies the approval receipt, current source
+context, and exact staged bytes, then finishes the import status without
+replaying the staging write. If the staging file changed, review the project
+before proceeding rather than rewriting the staged file.
+
+If the partial import has already saved the run as imported but the task
+is still approved, Agent Monitor offers **Resume interrupted import**.
+The same actor must retry; EJRIS verifies the exact staging receipt,
+approval and current source, and updates the task without rewriting the
+imported run or staged bytes.
+
+For a partial import whose run and task are both already imported but the
+completion audit never started, the local maintenance API
+`AgentAssistedWorkflow.repair_partial_gap_import_audit(task_id, actor=...)`
+can record just the missing audit. It requires the same staging actor,
+the exact approval and staged bytes, unchanged source context and a
+continuous project timeline. It neither rewrites the imported statuses
+nor reruns the import. This API is not a general audit repair: a missing
+sequence entry after the audit started, interruptions before the staging
+audit, and full gap imports still require manual review.
+
+
+If interruption happened after writing the gap staging file but before its
+staging audit entry, EJRIS does not replay the handler or infer that the
+staging was reviewed. A new approved gap task may extend staging only when
+its existing bytes match the latest staging audit receipt. A missing,
+uncorroborated, or changed staging file requires local manual review;
+retain the existing file and audit evidence.

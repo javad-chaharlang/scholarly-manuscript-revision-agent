@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError, version
+from html import escape
+from pathlib import Path
 from typing import Any, Mapping
 
 import pandas as pd
 import streamlit as st
 
-from scholarly_revision.ui.components.studio import banner, kpis
+from scholarly_revision.ui.components.studio import banner
 from scholarly_revision.ui.i18n import status_label, t
 from scholarly_revision.ui.layout import quick_action_states
 from scholarly_revision.ui.project_data import project_snapshot, recent_project_snapshots
+from scholarly_revision.ui.layout_shell import render_workflow_stepper
+from scholarly_revision.services.response_verification_service import response_report_current
+from scholarly_revision.ui.project_data import json_or
+from scholarly_revision.ui.pages.scientific_qa_v9 import manuscript_report_current
 from scholarly_revision.ui.state import set_active_project
 
 
@@ -33,22 +39,50 @@ ACTION_ICONS = {
 }
 
 
+def _overview_metrics(data: dict | None, root: Path | None = None) -> None:
+    """No synthetic KPI values: distinguish absent evaluations from measured zero."""
+    missing = '—'
+    state = st.session_state
+    response_ok = False
+    if data is not None and root is not None:
+        response_ok = response_report_current(root, json_or(root / 'audit' / 'response_verification_report.json', {}))
+    qa_present = root is not None and manuscript_report_current(root, json_or(root / 'audit' / 'scientific_qa_report.json', {}))
+    rows = [
+        ('total_comments', data['total_comments'] if data is not None else missing, 'comments', 'indigo'),
+        ('verified_responses', data['verified_responses'] if data is not None and response_ok else missing, 'verified', 'teal'),
+        ('pending_actions', data['pending_actions'] if data is not None else missing, 'pending', 'amber'),
+        ('open_qa_blockers', data['qa_blockers'] if data is not None and qa_present else missing, 'qa', 'rose'),
+        ('release_readiness', status_label(data['release_readiness'], state) if data is not None and qa_present else missing, 'release', 'blue'),
+    ]
+    icons = {'comments': '◫', 'verified': '✓', 'pending': '≡', 'qa': '!', 'release': '⚑'}
+    cards = []
+    for key, value, icon, tone in rows:
+        cards.append(f'<div class="ejris-kpi {tone}"><span class="ejris-kpi-icon" aria-hidden="true">{icons[icon]}</span><div><div class="ejris-kpi-label">{escape(t(key, state))}</div><div class="ejris-kpi-value">{escape(str(value))}</div></div></div>')
+    st.html('<div class="ejris-kpi-grid">' + ''.join(cards) + '</div>')
+    st.caption(t('metrics_scope' if data is not None else 'metrics_empty', state))
+
+
 def _quick_actions(record: Any | None, page_handles: Mapping[str, Any], *, selected: bool) -> None:
     st.subheader(t('quick_actions', st.session_state), anchor=False)
     st.caption(t('valid_actions_hint', st.session_state))
-    with st.container(horizontal=True, key='srs_action_row'):
-        for item in quick_action_states(record, project_selected=selected):
+    actions = quick_action_states(record, project_selected=selected)
+    def render_actions(items):
+        for item in items:
             label_key = str(item['label_key'])
             page = page_handles.get(str(item['page']))
             enabled = bool(item['enabled']) and page is not None
             if st.button(
                 t(label_key, st.session_state),
                 icon=ACTION_ICONS[label_key],
-                type='primary' if label_key == 'new_project_action' else 'secondary',
+                type='primary' if label_key == ('resume_project' if selected else 'new_project_action') else 'secondary',
                 disabled=not enabled,
                 key=f'quick_{label_key}',
             ):
                 st.switch_page(page)
+    with st.container(horizontal=True, key='srs_action_row'):
+        render_actions([item for item in actions if item['enabled']])
+    with st.expander(t('more_actions', st.session_state), expanded=False):
+        render_actions([item for item in actions if not item['enabled']])
 
 
 def _recent_projects(orchestrator: Any | None) -> None:
@@ -81,7 +115,7 @@ def _recent_projects(orchestrator: Any | None) -> None:
                     color='green' if readiness == 'READY' else 'orange',
                 )
                 progress = int(row['progress'])
-                completion_label = t('completion', st.session_state)
+                completion_label = t('workflow_position', st.session_state)
                 st.progress(
                     progress,
                     text=f'{completion_label} | {progress}%',
@@ -151,6 +185,7 @@ def _system_readiness(orchestrator: Any | None, actor: str) -> None:
             t('local_only', st.session_state),
             icon=':material/computer:', color='green',
         )
+        st.caption(t('ai_mode_note', st.session_state))
         st.badge(
             t('telemetry_off', st.session_state),
             icon=':material/shield:', color='green',
@@ -180,16 +215,12 @@ def render(
 ) -> None:
     handles = page_handles or {}
     if not project_root or orchestrator is None:
-        _quick_actions(None, handles, selected=False)
+        _overview_metrics(None)
+        render_workflow_stepper(None, handles)
         _getting_started()
         _recent_projects(orchestrator)
-        st.subheader(t('workflow_overview', st.session_state), anchor=False)
-        with st.container(border=True):
-            st.markdown(
-                ':material/account_tree: '
-                + t('value_proposition', st.session_state)
-            )
-            st.caption(t('valid_actions_hint', st.session_state))
+        with st.expander(t('quick_actions', st.session_state)):
+            _quick_actions(None, handles, selected=False)
         left, right = st.columns(2)
         with left:
             _required_inputs()
@@ -199,16 +230,9 @@ def render(
 
     data = project_snapshot(project_root, orchestrator)
     record = data['state_record']
+    _overview_metrics(data, Path(project_root))
+    render_workflow_stepper(record, handles)
     _quick_actions(record, handles, selected=True)
-    kpis([
-        (t('total_comments', st.session_state), data['total_comments'], None),
-        (t('verified_comments', st.session_state), data['verified_comments'], None),
-        (t('pending_actions', st.session_state), data['pending_actions'], None),
-        (t('evidence_dependent', st.session_state), data['evidence_dependent'], None),
-        (t('open_qa_blockers', st.session_state), data['qa_blockers'], None),
-        (t('verified_responses', st.session_state), data['verified_responses'], None),
-        (t('release_readiness', st.session_state), data['release_readiness'], None),
-    ])
     next_recommended = data['next_recommended_action']
     next_action_label = t('next_action', st.session_state)
     banner(
@@ -216,13 +240,14 @@ def render(
         '; '.join(data['blockers']) if data['blockers']
         else f'{next_action_label}: {next_recommended}',
     )
-    left, right = st.columns(2)
-    with left:
-        _chart(t('comments_by_reviewer', st.session_state), data['comments_by_reviewer'])
-        _chart(t('priority_distribution', st.session_state), data['priority_distribution'])
-    with right:
-        _chart(t('comments_by_status', st.session_state), data['comments_by_status'])
-        _chart(t('actions_by_approval', st.session_state), data['actions_by_approval'])
+    with st.expander(t('analysis_details', st.session_state)):
+        left, right = st.columns(2)
+        with left:
+            _chart(t('comments_by_reviewer', st.session_state), data['comments_by_reviewer'])
+            _chart(t('priority_distribution', st.session_state), data['priority_distribution'])
+        with right:
+            _chart(t('comments_by_status', st.session_state), data['comments_by_status'])
+            _chart(t('actions_by_approval', st.session_state), data['actions_by_approval'])
     with st.container(border=True):
         st.subheader(t('open_blockers_manual', st.session_state), anchor=False)
         manual = [

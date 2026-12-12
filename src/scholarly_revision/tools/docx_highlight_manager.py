@@ -18,6 +18,13 @@ SYSTEM_STYLE_PREFIX = 'Scholarly Revision Highlight / '
 HIGHLIGHT_INDEX = {
     HighlightColor.YELLOW: WD_COLOR_INDEX.YELLOW,
     HighlightColor.BRIGHT_GREEN: WD_COLOR_INDEX.BRIGHT_GREEN,
+    HighlightColor.LIGHT_BLUE: WD_COLOR_INDEX.TURQUOISE,
+    HighlightColor.PINK: WD_COLOR_INDEX.PINK,
+    HighlightColor.TEAL: WD_COLOR_INDEX.TEAL,
+    HighlightColor.DARK_YELLOW: WD_COLOR_INDEX.DARK_YELLOW,
+    HighlightColor.GRAY_25: WD_COLOR_INDEX.GRAY_25,
+    HighlightColor.DARK_BLUE: WD_COLOR_INDEX.DARK_BLUE,
+    HighlightColor.RED: WD_COLOR_INDEX.RED,
     HighlightColor.VIOLET: WD_COLOR_INDEX.VIOLET,
 }
 
@@ -29,12 +36,16 @@ def apply_revision_highlight(
     change_id: str,
 ) -> None:
     color = HighlightColor(highlight)
+    if is_system_highlight(run):
+        raise ValueError('run already has a system highlight; restore it before re-marking')
     prior_style = run.style
     prior_style_id = prior_style.style_id if prior_style is not None else 'NONE'
+    prior_highlight = run.font.highlight_color
+    prior_color = str(int(prior_highlight)) if prior_highlight is not None else 'NONE'
     safe_change_id = change_id.replace('/', '_')
     marker_name = (
         f'{SYSTEM_STYLE_PREFIX}{color.value} / '
-        f'{safe_change_id} / {prior_style_id}'
+        f'{safe_change_id} / {prior_style_id} / {prior_color}'
     )
     styles = run.part.document.styles
     try:
@@ -81,8 +92,11 @@ def remove_revision_highlights(document) -> int:
         for run in paragraph.runs:
             if not is_system_highlight(run):
                 continue
-            run.font.highlight_color = None
             marker_style = run.style
+            parts = marker_style.name[len(SYSTEM_STYLE_PREFIX):].split(' / ', 3)
+            # Legacy markers do not carry the original direct color.
+            previous = parts[3] if len(parts) == 4 else 'NONE'
+            run.font.highlight_color = None if previous == 'NONE' else WD_COLOR_INDEX(int(previous))
             prior_style = marker_style.base_style if marker_style is not None else None
             if prior_style is not None and prior_style.style_id != 'DefaultParagraphFont':
                 run.style = prior_style

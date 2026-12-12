@@ -5,7 +5,7 @@ from pathlib import Path
 from docx import Document
 from scholarly_revision.models.scientific_audit import HighlightAuditResult
 from scholarly_revision.tools._audit_common import IssueFactory,load_records
-from scholarly_revision.tools.docx_clean_copy import validate_text_equivalence
+from scholarly_revision.tools.docx_clean_copy import validate_text_equivalence, validate_package_equivalence
 from scholarly_revision.tools.docx_highlight_manager import (
     HIGHLIGHT_INDEX,SYSTEM_STYLE_PREFIX,_system_marker,iter_document_paragraphs,
 )
@@ -68,6 +68,8 @@ def audit_highlights(highlighted_manuscript,clean_manuscript,*,change_log=None,r
     equivalent=validate_text_equivalence(highlighted_manuscript,clean_manuscript)
     if not equivalent:
         issues.append(make('BLOCKER','Highlighted and clean manuscripts do not contain equivalent text.'))
+    if not validate_package_equivalence(highlighted_manuscript,clean_manuscript):
+        issues.append(make('BLOCKER','Highlighted and clean DOCX packages differ beyond permitted system markings.',manual=True))
     if author_c<author_h:
         issues.append(make('MAJOR','Unrelated author highlighting may not have been preserved in the clean manuscript.',
             evidence=[f'highlighted author runs: {author_h}',f'clean author runs: {author_c}'],manual=True))

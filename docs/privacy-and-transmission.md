@@ -49,3 +49,19 @@ and do not attach it to issues or commits.
 
 Cancellation stops the subprocess when possible. Content already transmitted
 cannot be recalled, so context review must happen before approval.
+
+## Optional project memory
+
+Local project memory is excluded by default. In Agent Monitor you can select
+exact revisions of up to three notes (12,000 characters total before
+redaction). Prepare and review the exact payload before approving transmission.
+If the selection differs from the prepared context, approval and execution
+remain disabled until you prepare and review the new selection. Editing or
+deleting a selected note also invalidates pending use. An unrelated note does
+not affect approval.
+
+Note titles and text are redacted; author and timestamp metadata are not
+included. Do not select material you cannot disclose. Notes are background
+only, never scientific evidence, citations, or instructions. Prepared contexts,
+run artifacts and backups may retain reviewed text locally; deleting the
+memory record does not erase those copies or recall sent data.

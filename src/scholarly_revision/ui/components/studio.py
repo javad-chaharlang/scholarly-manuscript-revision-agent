@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Iterable
 import streamlit as st
 from scholarly_revision.services.gap_analysis_service import read_json
+from scholarly_revision.ui.i18n import language
 
 def page_header(title: str, description: str, *, icon: str = ':material/article:') -> None:
     with st.container(horizontal=True, vertical_alignment='center'):
@@ -39,10 +40,22 @@ def load_json(path: str | Path, default: Any) -> Any:
 
 def download(path: str | Path, label: str, key: str, *, disabled: bool = False) -> None:
     source = Path(path)
-    st.download_button(label, data=source.read_bytes() if source.is_file() else b'',
+    data = b''
+    available = False
+    # A disabled control must not read or register an unapproved artifact.
+    if not disabled:
+        try:
+            if source.is_file():
+                data = source.read_bytes()
+                available = True
+        except OSError:
+            st.warning('خواندن فایل ممکن نبود. پروژه را تازه‌سازی کنید و دوباره تلاش کنید.'
+                       if language(st.session_state) == 'fa' else
+                       'The artifact could not be read. Refresh the project and try again.')
+    st.download_button(label, data=data,
                        file_name=source.name, mime='application/octet-stream',
                        icon=':material/download:', key=key,
-                       disabled=disabled or not source.is_file())
+                       disabled=not available)
 
 def state_banner(orchestrator: Any, project_root: str | Path) -> dict[str, Any]:
     data = orchestrator.dashboard(project_root)

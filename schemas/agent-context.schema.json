@@ -118,6 +118,13 @@
       "title": "Prepared At",
       "type": "string"
     },
+    "prerequisite_runs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Prerequisite Runs",
+      "type": "object"
+    },
     "project_id": {
       "minLength": 1,
       "title": "Project Id",

@@ -27,6 +27,13 @@ references, verified locations, and unresolved limitations. The
 `author_response` field remains blank. Deterministic code never invents the
 scientific response.
 
+After applying revisions, the workbook keeps the preapplication decision and
+approved draft IDs from the validated per-comment approval packet. The
+response-map rebuild does not carry over the preapplication decision maker or
+timestamp into the release-bound workbook. Those details remain in the private
+approval record. This is not a guarantee that other workbook content is
+anonymous; review the exact package before sharing.
+
 An author or authorized drafting process completes the structured JSON. Import
 is strict: unknown or duplicated comments, changed comment text, unlogged
 changes, missing evidence, missing references, and unapproved declines are
@@ -37,6 +44,12 @@ python scripts/generate_response_letter.py `
   --project-root <project-path> `
   --response-draft <completed-response.json>
 ```
+
+EJRIS writes and checks the Word document in the output directory before
+exposing its final filename. If that write is interrupted before publication,
+retry the same reviewed draft. An existing response is never replaced. The
+local workspace filesystem must support hard links. This protects the DOCX
+publication boundary, not the entire response export as one transaction.
 
 This creates:
 
@@ -50,6 +63,13 @@ revisions, and a closing statement. Reviewer 1 uses Yellow, Reviewer 2 uses
 Bright Green, and editor/shared/general comments use Violet.
 
 ## 2. Verify the response
+
+If verification is interrupted while saving the revision workbook, EJRIS
+keeps the previous workbook intact until the replacement is complete.
+Retry **Verify response letter** with the existing DOCX. This only protects
+workbook publication in a single-writer local workspace. Close the workbook
+in Excel before retrying. Report, workbook and workflow state are not one
+transaction.
 
 ```powershell
 python scripts/verify_response_letter.py `
@@ -137,3 +157,53 @@ internal prompts, temporary files, and synthetic fixtures are excluded.
 After any correction, regenerate affected outputs, repeat response verification,
 rerun scientific QA and consistency checks, repeat visual inspection, and obtain
 new final approval before building a new immutable release version.
+
+
+### Current final release approval
+
+A release approval must name the decision maker and bind the exact SHA-256
+hashes of the five visually reviewed deliverables. Legacy approvals without
+hashes or approvals for changed files no longer permit packaging. The author
+must inspect changed deliverables and record fresh approval in Final Release.
+A stale visual review or refused consistency preflight does not create or
+replace a final approval receipt, or write reports claiming that approval.
+If the previous Visual QA receipt is complete but one of the reviewed files
+changed, an unreleased project can use **Return to Visual QA** in Final
+Release. A named audit actor is required. This keeps the prior receipt in
+local audit history, leaves the deliverables untouched, and requires a fresh
+visual review. The option is unavailable if an earlier final release receipt
+or package exists; do not use it as a release-recovery shortcut.
+The package includes only the reviewed `Scientific_QA_Report.xlsx` as
+`Final_QA_Report.xlsx`; alternate operator files cannot substitute for it.
+Packaging rechecks the approved hashes against the copied bytes and removes
+the incomplete package on mismatch. These checks do not certify that a human
+actually inspected the pages or authorize submission to a journal.
+
+
+When reopening an existing release, the Studio downloads only files named in
+the canonical manifest, not every file in the local package directory.
+Missing, modified, or symlinked canonical files disable the downloads.
+Extra local files are excluded. This detects local drift against the saved
+manifest; it is not a digital signature or protection against an actor who can
+replace both the complete package and its manifest.
+
+
+Release creation copies and verifies files in a private staging directory,
+then publishes the complete package and manifest together under the final
+version name. An abrupt process exit during copying leaves no published
+version and does not block a retry. It may leave a hidden
+`.pending-release-*` directory containing private copies; after confirming
+no build is running, remove it locally. This covers interruption before
+publication, not power-loss durability.
+
+If interrupted after publication but before the state advances, repeat the
+same release version, confirmation, approver, and actor while the project
+still shows Ready for Release. The Studio checks the existing package against
+the original author approval and audit report before reconciling project
+status. It does not rebuild the package, rewrite approval, or duplicate an
+already-recorded audit event. Mismatched, changed or older ambiguous
+packages require manual follow-up. If Released state was written before the
+audit or registry, use **Recover release status** with the same exact details.
+The Studio can re-record the already-persisted transition only from its
+immediately preceding, exact approval event, then synchronize the registry.
+A damaged timeline or missing approval event is not reconstructed.

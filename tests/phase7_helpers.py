@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from collections.abc import Callable
 
 from docx import Document
 
@@ -43,7 +44,12 @@ def approved_manual_visual_qa_payload(root: Path) -> dict:
     }
 
 
-def make_ready_phase7_project(tmp_path: Path) -> Path:
+def make_ready_phase7_project(
+    tmp_path: Path, *,
+    before_response: Callable[[Path], None] | None = None,
+    stop_after_response_export: bool = False,
+    stop_before_response_export: bool = False,
+) -> Path:
     root = tmp_path / 'anonymous-phase7-project'
     for name in ('working', 'outputs', 'audit', 'config', 'rendered', 'input'):
         (root / name).mkdir(parents=True, exist_ok=True)
@@ -128,7 +134,13 @@ def make_ready_phase7_project(tmp_path: Path) -> Path:
             'non-scientific anonymous workflow fixture.'
         ),
     }]})
+    if before_response is not None:
+        before_response(root)
+    if stop_before_response_export:
+        return root
     generated = generate_response_letter(root, draft)
+    if stop_after_response_export:
+        return root
     verification = verify_response_letter(root, generated.response_letter_path)
     assert verification.passed
     run_scientific_qa_workflow(
@@ -139,8 +151,11 @@ def make_ready_phase7_project(tmp_path: Path) -> Path:
     import_manual_visual_qa_decisions(
         root, approved_manual_visual_qa_payload(root)
     )
+    from scholarly_revision.services.final_release_service import final_release_artifact_hashes
     write_json(root / 'audit' / 'final_release_approval.json', {
         'approved': True,
+        'decision': 'APPROVE',
+        'artifact_sha256': final_release_artifact_hashes(root),
         'decision_maker': 'anonymous-author',
         'decision_timestamp': '2030-01-01T00:00:00Z',
         'scope': 'anonymous synthetic release fixture',

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -46,9 +48,23 @@ def read_json(path: str | Path) -> Any:
 def write_json(path: str | Path, payload: Any) -> Path:
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with destination.open('w', encoding='utf-8', newline='\n') as stream:
-        json.dump(payload, stream, indent=2, sort_keys=True, ensure_ascii=False)
-        stream.write('\n')
+    if destination.is_symlink():
+        raise ValueError(f'JSON destination must not be a symbolic link: {destination.name}')
+    fd, temporary = tempfile.mkstemp(
+        prefix='.json-write-', suffix='.tmp', dir=destination.parent,
+    )
+    staged = Path(temporary)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
+            json.dump(payload, stream, indent=2, sort_keys=True, ensure_ascii=False)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        if destination.is_symlink():
+            raise ValueError(f'JSON destination must not be a symbolic link: {destination.name}')
+        os.replace(staged, destination)
+    finally:
+        staged.unlink(missing_ok=True)
     return destination
 
 

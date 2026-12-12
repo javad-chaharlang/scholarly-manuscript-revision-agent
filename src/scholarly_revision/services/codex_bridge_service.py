@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from ejris.core.providers import ProviderResult
+
 from scholarly_revision.tools.codex_capability_detector import (
     CodexCapabilities, detect_codex_capabilities,
 )
@@ -33,7 +35,7 @@ class CodexBridgeError(RuntimeError):
         self.code = code
 
 
-def classify_codex_failure(result: CodexExecutionResult) -> str:
+def classify_codex_failure(result: CodexExecutionResult | ProviderResult) -> str:
     combined = (result.stderr + '\n' + result.stdout).casefold()
     if result.cancelled:
         return 'USER_CANCELLED'

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import os
+from html import escape
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -17,31 +18,38 @@ from scholarly_revision.ui.state import redact_exception
 def _privacy_badges() -> None:
     with st.container(horizontal=True):
         st.badge(
-            'Local storage',
+            t('local_confidential', st.session_state),
             icon=':material/save:', color='green',
         )
         st.badge(
-            'AI transmission requires approval',
+            t('ai_transmission_approval', st.session_state),
             icon=':material/privacy_tip:', color='orange',
         )
 
 
+def _sync_language() -> None:
+    selected = st.session_state.get('ui_language_selector')
+    if selected in LANGUAGES:
+        st.session_state['ui_language'] = LANGUAGES[selected]
+
+
 def render_sidebar_brand() -> None:
     with st.sidebar:
-        product = t('product', st.session_state)
-        st.markdown(f'## :material/science: {product}')
+        brand = st.empty()
         _privacy_badges()
         current_code = st.session_state.get('ui_language', 'en')
         current_name = next(
             (name for name, code in LANGUAGES.items() if code == current_code),
             'English',
         )
+        st.session_state['ui_language_selector'] = current_name
         selected = st.segmented_control(
             t('language', st.session_state),
-            list(LANGUAGES), default=current_name,
-            key='ui_language_selector',
+            list(LANGUAGES), key='ui_language_selector',
+            on_change=_sync_language,
         )
         st.session_state['ui_language'] = LANGUAGES.get(selected or current_name, 'en')
+        brand.markdown(f"## :material/menu_book: EJRIS\n{t('product', st.session_state)}")
 
 
 def render_sidebar_project_context(
@@ -49,10 +57,9 @@ def render_sidebar_project_context(
 ) -> None:
     with st.sidebar:
         if selected is None or orchestrator is None:
-            st.info(
-                t('privacy_notice', st.session_state),
-                icon=':material/privacy_tip:',
-            )
+            with st.container(border=True, key='srs_privacy_panel'):
+                st.markdown('**:material/shield_lock: ' + t('privacy_panel', st.session_state) + '**')
+                st.caption(t('privacy_notice', st.session_state))
             st.caption(t('getting_started_hint', st.session_state))
             return
         root = Path(selected.project_root)
@@ -64,7 +71,7 @@ def render_sidebar_project_context(
             state_label,
             color='red' if record.state.value == 'BLOCKED' else 'blue',
         )
-        completion = t('completion', st.session_state)
+        completion = t('workflow_position', st.session_state)
         st.progress(progress, text=f'{completion} | {progress}%')
         next_label = t('next_action', st.session_state)
         next_value = data.get('next_recommended_action', record.next_required_action)
@@ -95,7 +102,7 @@ def render_sidebar_system_controls(
         ):
             try:
                 os.startfile(str(Path(workspace).resolve()))
-            except (OSError, ValueError) as exc:
+            except (AttributeError, OSError, ValueError) as exc:
                 st.error(redact_exception(exc))
         if st.button(
             t('refresh_project', st.session_state),
@@ -115,11 +122,18 @@ def render_sidebar_system_controls(
 
 def render_welcome_context(page_handles: Mapping[str, Any]) -> None:
     with st.container(border=True, key='srs_welcome_hero'):
-        _privacy_badges()
+        st.caption('EJRIS  /  ' + t('overview', st.session_state))
         product = t('product', st.session_state)
-        st.markdown(f'# {product}')
-        st.markdown(t('value_proposition', st.session_state))
-        st.caption(t('welcome_hint', st.session_state))
+        left, right = st.columns([3, 1], vertical_alignment='center')
+        with left:
+            st.markdown(f'# EJRIS · {product}')
+            st.markdown(t('value_proposition', st.session_state))
+            st.caption(t('welcome_hint', st.session_state))
+        with right:
+            st.html('<div class="ejris-hero-art" aria-hidden="true"><div class="ejris-art-book book-1"></div><div class="ejris-art-book book-2"></div><div class="ejris-art-book book-3"></div><div class="ejris-art-paper"><i></i><i></i><i></i><b>✓</b></div></div>')
+        with st.container(horizontal=True, key='srs_feature_row'):
+            for icon, key in [('verified', 'source_grounded'), ('shield', 'local_only'), ('account_tree', 'governed_workflow')]:
+                st.badge(t(key, st.session_state), icon=f':material/{icon}:', color='blue')
         actions = (
             ('create_new_project', 'new_project', 'primary', ':material/add:'),
             ('open_existing_project', 'projects', 'secondary', ':material/folder_open:'),
@@ -190,35 +204,44 @@ def render_workflow_stepper(
         'warning': ':material/warning:',
         'blocked': ':material/error:',
     }
-    with st.container(
-        border=True, key='srs_stepper', horizontal=True,
-        vertical_alignment='center',
-    ):
-        for index, step in enumerate(workflow_step_states(record), 1):
-            status = str(step['state'])
-            page = page_handles.get(str(step['page']))
-            step_label_key = str(step['label_key'])
-            step_label = t(step_label_key, st.session_state)
-            label = f'{index}. {step_label}'
-            enabled = bool(step['enabled']) and page is not None
-            if enabled:
-                st.page_link(page, label=label, icon=icons[status])
-            else:
-                st.button(
-                    label, icon=icons[status], disabled=True,
-                    key=f'step_{index}',
-                )
+    steps = workflow_step_states(record)
+    symbols = {'complete': '✓', 'active': '●', 'pending': '', 'warning': '!', 'blocked': '!'}
+    items = []
+    for index, step in enumerate(steps, 1):
+        status = str(step['state'])
+        label = escape(t(str(step['label_key']), st.session_state))
+        state_label = escape(t(status, st.session_state))
+        current = ' aria-current="step"' if status in {'active', 'warning', 'blocked'} else ''
+        items.append(f'<li class="ejris-stage {status}"{current}><span class="ejris-stage-dot" aria-hidden="true">{symbols[status]}</span><span class="ejris-stage-name">{index}. {label}</span><small>{state_label}</small></li>')
+    with st.container(border=True, key='srs_stepper'):
+        st.caption(t('workflow_position', st.session_state))
+        st.html('<ol class="ejris-timeline">' + ''.join(items) + '</ol>')
+        with st.expander(t('workflow_navigation', st.session_state)):
+            with st.container(horizontal=True):
+                for index, step in enumerate(steps, 1):
+                    status = str(step['state'])
+                    page = page_handles.get(str(step['page']))
+                    label = f"{index}. {t(str(step['label_key']), st.session_state)}"
+                    if step['enabled'] and page is not None:
+                        st.page_link(page, label=label, icon=icons[status])
+                    else:
+                        st.button(label, icon=icons[status], disabled=True, key=f'step_{index}')
 
 
 def render_application_shell(
     selected: Any | None, orchestrator: Any | None,
-    page_handles: Mapping[str, Any],
+    page_handles: Mapping[str, Any], *, overview: bool = True,
 ) -> None:
     if selected is None or orchestrator is None:
-        render_welcome_context(page_handles)
-        render_workflow_stepper(None, page_handles)
+        if overview:
+            render_welcome_context(page_handles)
         return
     project_root = str(selected.project_root)
     record = ProjectStateService(project_root).load()
-    render_project_context(project_root, orchestrator)
-    render_workflow_stepper(record, page_handles)
+    if overview:
+        render_project_context(project_root, orchestrator)
+    else:
+        # Preserve the workflow map without consuming the editing workspace.
+        with st.expander(t('project_workflow_details', st.session_state), expanded=False):
+            render_project_context(project_root, orchestrator)
+            render_workflow_stepper(record, page_handles)

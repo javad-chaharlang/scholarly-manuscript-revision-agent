@@ -53,6 +53,9 @@ class AgentRun(BaseModel):
     structured_mode: str = Field(min_length=1)
     exit_code: int | None = None
     validation_passed: bool | None = None
+    validated_output_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    validation_report_sha256: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    approved_output_fingerprint: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     validation_error_codes: list[str] = Field(default_factory=list)
     author_decision: AgentAuthorDecision | None = None
     author_decision_by: str | None = None

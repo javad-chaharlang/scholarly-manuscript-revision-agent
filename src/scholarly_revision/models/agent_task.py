@@ -13,6 +13,7 @@ class AgentTaskType(str, Enum):
     GAP_ANALYSIS = 'GAP_ANALYSIS'
     REVISION_PLAN_DRAFT = 'REVISION_PLAN_DRAFT'
     REVISION_TEXT_DRAFT = 'REVISION_TEXT_DRAFT'
+    PREAPPLICATION_RESPONSE_DRAFT = 'PREAPPLICATION_RESPONSE_DRAFT'
     REFERENCE_NEED_ANALYSIS = 'REFERENCE_NEED_ANALYSIS'
     SEMANTIC_QA_REVIEW = 'SEMANTIC_QA_REVIEW'
     RESPONSE_LETTER_DRAFT = 'RESPONSE_LETTER_DRAFT'
@@ -60,6 +61,7 @@ class AgentTask(BaseModel):
     related_comment_ids: list[str] = Field(default_factory=list)
     related_action_ids: list[str] = Field(default_factory=list)
     source_element_ids: list[str] = Field(default_factory=list)
+    prerequisite_task_ids: list[str] = Field(default_factory=list, max_length=16)
     requested_output_schema: str = Field(min_length=1)
     context_policy: str = Field(min_length=1)
     prompt_template: str = Field(min_length=1)
@@ -82,7 +84,7 @@ class AgentTask(BaseModel):
     last_error_message: str | None = None
 
     @field_validator(
-        'related_comment_ids', 'related_action_ids', 'source_element_ids',
+        'related_comment_ids', 'related_action_ids', 'source_element_ids', 'prerequisite_task_ids',
     )
     @classmethod
     def unique_nonblank(cls, values: list[str]) -> list[str]:
@@ -94,6 +96,8 @@ class AgentTask(BaseModel):
 
     @model_validator(mode='after')
     def enforce_transmission_gate(self) -> 'AgentTask':
+        if self.task_id in self.prerequisite_task_ids:
+            raise ValueError('task cannot depend on itself')
         if self.updated_at < self.created_at:
             raise ValueError('updated_at cannot precede created_at')
         approved = self.transmission_decision is TransmissionDecision.APPROVE_TRANSMISSION

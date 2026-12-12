@@ -13,7 +13,7 @@ Paths in the table are relative to `src/scholarly_revision/` unless otherwise no
 | L3 workflow/state | models/project_state.py, services/project_state_service.py, services/orchestrator_service.py, workflows/* | Audit transitions and recovery; separate generic runtime policy from manuscript workflow. |
 | L3 approvals | services/approval_service.py, services/revision_text_approval_service.py, services/comment_approval_service.py (v0.6), models/comment_approval.py (v0.6) | Preserve explicit gates; validate coverage, exact hashes, invalidation, retry, no-change route and release scope. |
 | L3 task/run | models/agent_task.py, models/agent_run.py, services/agent_task_service.py, services/agent_run_registry.py, services/agent_worker_service.py | Reuse existing state and persistence; expose minimal task/run contracts and test concurrency/recovery. |
-| L4 skill | .agents/skills/manuscript-revision/SKILL.md and references; templates/agent_prompts/; workflows/ | Keep portable skill; register existing implementation via manifest; add domain-pack and trusted plugin contracts only after baseline passes. |
+| L4 skill | .agents/skills/manuscript-revision/SKILL.md and references; src/scholarly_revision/agent_prompts/; workflows/ | Keep portable skill; register existing implementation via manifest; add domain-pack and trusted plugin contracts only after baseline passes. |
 | L5 semantic | services/agent_context_service.py, services/codex_bridge_service.py, services/agent_output_validation_service.py, tools/structured_output_reader.py, tools/codex_capability_detector.py | Preserve Codex and mock tests; add ModelProvider port; audit exact payload, validation, redaction, cancellation. |
 | L5 deterministic | tools/docx_reader.py, tools/manuscript_structure_reader.py, tools/docx_revision_applier.py, tools/docx_highlight_manager.py, tools/docx_clean_copy.py, tools/workbook_builder.py | Keep verified operations; improve typed document-object support and preservation. |
 | L6 evidence | models/evidence.py, models/reference.py, services/gap_analysis_service.py, tools/reference_auditor.py, tools/result_integrity_auditor.py | Preserve evidence IDs; enforce provenance and verification; add scoped retrieval and approved memory gradually. |
@@ -49,3 +49,31 @@ At the snapshot, main remained v0.4.0 and the v0.6 candidate was in a draft PR. 
 - Blocked: required evidence, approval or verification is unresolved.
 
 Update implementation status only from actual code/test evidence. Do not conflate Architecture V1.0 with a software v1.0 release.
+
+## Incremental M2 implementation
+
+`src/ejris/core/skills.py`: strict `SkillManifest`, `SkillPermissions`, `SkillGovernance`, `SkillRegistry`; no manuscript, UI or provider dependency. `src/scholarly_revision/skill_manifest.json` and `skill_registration.py`: explicit packaged manuscript composition adapter. AgentTaskService creation/queue checks declared capability; Agent Monitor reads the manifest. Existing standalone skill remains authoritative for scientific policy. Independent registration test is not a second executable skill. CI and further migration pending.
+
+### Provider port increment
+
+`src/ejris/core/providers.py` defines generic execution and capability contracts plus deterministic MockProvider. `services/codex_provider.py` adapts the existing CLI bridge; `services/agent_worker_service.py` composes the adapter after existing context/source validation. Provider receipt is local run metadata, not scientific approval. In-process dependency injection is for tests; production background worker remains Codex-only. CI pending.
+
+### Domain guidance increment
+
+`src/ejris/core/domains.py` provides validated immutable domain manifests and compatible registry. `src/scholarly_revision/domain_registration.py` and packaged `domain_packs.json` provide explicit trusted composition and exact snapshot validation. Agent context preparation opt-in, reviewed hash and prompt generation retain existing transmission gates. No domain pack grants permissions or evidence authority. CI pending.
+
+### Project memory retrieval increment
+
+`services/project_memory_service.py::selected_records` resolves explicit bounded revisions; `services/agent_context_service.py` creates and revalidates redacted note snapshots. Existing approval and provider worker enforce freshness. Notes remain non-evidence; no vector index or cross-project retrieval. CI pending.
+
+### Reusable workflow-state policy
+
+`src/ejris/core/workflows.py` defines immutable WorkflowDefinition with validated graph, terminal reachability and exact blocked recovery. `src/scholarly_revision/manuscript_workflow.py` composes the existing manuscript graph; ProjectStateService delegates structural guards and UI navigation shares state ordering. An independent synthetic checklist validates reuse without executing arbitrary tasks. Existing scientific and release authorization is unchanged. Full dependency scheduler and durable transaction recovery remain open. CI pending.
+
+### Task dependency policy
+
+`src/ejris/core/dependencies.py`: deterministic transitive dependency and cycle validation. `services/agent_dependencies.py`: local task/run prerequisite checks. `AgentTask` and `AgentContextManifest` add backward-compatible default-empty dependency fields; UI creation and run guards use the same service. No automatic task launch or transfer of prior output. CI pending.
+
+### Exact agent-output approval
+
+`services/agent_output_integrity.py` validates byte-level output/report and the combined review fingerprint, plus named import receipt. Worker persists hashes; task service and AgentAssistedWorkflow enforce them. Local UI renders reviewed JSON and scopes acknowledgement to the fingerprint. No automatic import, no migration that fabricates historical approvals. CI pending.
